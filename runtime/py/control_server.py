@@ -830,6 +830,32 @@ def start_tts_slot(model: str = "hexgrad/Kokoro-82M", device: Optional[str] = No
     threading.Thread(target=_load_tts_async, daemon=True).start()
     return True
 
+def get_available_memory_bytes() -> int:
+    try:
+        with open("/proc/meminfo", "r") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except Exception:
+        pass
+    return 0
+
+def estimate_model_memory_gb(model: str) -> float:
+    m = model.lower()
+    if "27b" in m or "3.8" in m or "3.6" in m:
+        return 22.0
+    if "14b" in m or "qwen" in m:
+        return 13.0
+    if "12b" in m:
+        return 12.0
+    if "9b" in m:
+        return 8.0
+    if "e4b" in m or "4b" in m:
+        return 6.0
+    if "1b" in m or "base" in m or "tiny" in m:
+        return 2.5
+    return 10.0
+
 def start_llm_slot(model: str = "gemma4-e4b", host: str = "127.0.0.1", port: int = 8000, device: str = "gpu", legacy: bool = False, offline: bool = False) -> bool:
     device = (device or "gpu").lower()
     if "qwen" in model.lower() and device == "npu":
@@ -845,6 +871,20 @@ def start_llm_slot(model: str = "gemma4-e4b", host: str = "127.0.0.1", port: int
 
     if llm_slot.process and llm_slot.process.poll() is None:
         stop_slot("llm")
+
+    # Safety check: estimate required memory and check available RAM before launching to prevent OOM freeze/reboot
+    req_gb = estimate_model_memory_gb(model)
+    avail_bytes = get_available_memory_bytes()
+    avail_gb = avail_bytes / (1024 ** 3)
+    if avail_bytes > 0 and avail_gb < (req_gb + 2.0):
+        err_msg = (
+            f"Memoria RAM insufficiente per avviare {model} (~{req_gb:.1f} GB stimati, "
+            f"disponibili {avail_gb:.1f} GB). Rilasciare memoria o arrestare altri slot per evitare crash/OOM."
+        )
+        append_log(f"[LLM Slot] ERRORE: {err_msg}")
+        llm_slot.status = "error"
+        llm_slot.last_error = err_msg
+        return False
 
     alveare_bin = ROOT_DIR / "alveare"
     cmd = [str(alveare_bin), "serve", model, "--device", device, "--host", host, "--port", str(port)]
@@ -1021,29 +1061,39 @@ def stop_slot(slot_name: str):
             append_log(f"[TTS Slot] Errore arresto worker: {e}")
 
     if slot.process and slot.process.poll() is None:
-        append_log(f"Arresto processo slot '{slot_name}'...")
+        proc = slot.process
+        append_log(f"Arresto processo slot '{slot_name}' (PID {proc.pid})...")
         try:
             try:
-                pgid = os.getpgid(slot.process.pid)
+                pgid = os.getpgid(proc.pid)
                 if pgid != os.getpgrp() and pgid != os.getpid():
                     os.killpg(pgid, signal.SIGTERM)
                 else:
-                    slot.process.terminate()
+                    proc.terminate()
             except Exception:
-                slot.process.terminate()
-            slot.process.wait(timeout=1.5)
-        except Exception:
+                proc.terminate()
+
             try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                append_log(f"[stop_slot] Timeout SIGTERM per PID {proc.pid}, invio SIGKILL...")
                 try:
-                    pgid = os.getpgid(slot.process.pid)
+                    pgid = os.getpgid(proc.pid)
                     if pgid != os.getpgrp() and pgid != os.getpid():
                         os.killpg(pgid, signal.SIGKILL)
                     else:
-                        slot.process.kill()
+                        proc.kill()
                 except Exception:
-                    slot.process.kill()
-            except Exception:
-                pass
+                    proc.kill()
+                try:
+                    proc.wait(timeout=5.0)
+                except Exception:
+                    pass
+        except Exception as e:
+            append_log(f"Errore arresto processo slot '{slot_name}': {e}")
+
+        # Breve pausa per consentire al kernel Linux e al driver AMDGPU (TTM) di deallocare i buffer GPU
+        time.sleep(0.5)
     slot.process = None
     slot.status = "stopped"
     slot.is_loaded = False

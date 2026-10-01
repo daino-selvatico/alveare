@@ -488,12 +488,10 @@ ModelWeights load_weights(const std::string& dir, const ModelConfig& config, Com
                     std::cout << "[oneshape] FFN as " << lw.os_gateup.size() << "+"
                               << lw.os_down.size() << " gemv tiles of (" << TN << "," << TK << ")\n";
             }
-        } else if (lw.w_ffn_fused == kInvalidWeight && !w_gate.empty() && !w_up.empty() && !w_down.empty()) {
+        } else if (lw.w_ffn_fused == kInvalidWeight && reg.has_ffn_fused(H_padded, I_padded, act_type) && !w_gate.empty() && !w_up.empty() && !w_down.empty()) {
             int k_tile = 256;
             auto fused = pack_ffn_fused_weights(w_gate, w_up, w_down, H_padded, I_padded, 32, k_tile);
-            if (reg.has_ffn_fused(H_padded, I_padded, act_type)) {
-                lw.w_ffn_fused = reg.create_ffn_fused_weight(H_padded, I_padded, act_type, fused.data(), fused.size());
-            }
+            lw.w_ffn_fused = reg.create_ffn_fused_weight(H_padded, I_padded, act_type, fused.data(), fused.size());
         }
 
         lw.ffn_gate_bytes = std::move(w_gate);

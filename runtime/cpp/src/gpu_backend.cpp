@@ -114,7 +114,6 @@ struct GpuWeight {
     int N = 0;
     int K = 0;
     GpuBuffer buffer;
-    std::vector<uint8_t> host_copy;
 };
 
 struct GpuBackend::Impl {
@@ -609,8 +608,6 @@ WeightHandle GpuBackend::create_gemv_weight(int N, int K, const void* packed, si
     GpuWeight gw;
     gw.N = N;
     gw.K = K;
-    const uint8_t* p = static_cast<const uint8_t*>(packed);
-    gw.host_copy.assign(p, p + nbytes);
 
     if (impl_->vulkan_initialized) {
         try {
