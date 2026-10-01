@@ -238,7 +238,7 @@ resolve_weights_dir() {
     kokoro|kokoro-82m|tts)         echo "$ROOT/quantized_weights_kokoro-82m" ;;
     audio8|audio8-0.1b)            echo "$ROOT/quantized_weights_audio8-0.1b" ;;
     audio8-0.6b)                   echo "$ROOT/quantized_weights_audio8-0.6b" ;;
-    qwen|qwen3.8-27b|qwen-27b|qwen3.8|qwen2.5|qwen2.5-coder-14b|qwen2.5-14b)
+    qwen|qwen3.8-27b|qwen-27b|qwen3.8|qwen2.5|qwen2.5-coder-14b|qwen2.5-14b|qwen3.5-9b|qwen3.6-27b)
       if [ -d "$ROOT/quantized_weights_qwen" ]; then
         echo "$ROOT/quantized_weights_qwen"
       elif [ -d "$ROOT/quantized_weights_qwen3.8-27b" ]; then
@@ -460,10 +460,11 @@ uvicorn.run(app, host='$host', port=$port, log_level='info')
       manifest="$ROOT/kernels/build_$alias/manifest.json"
     elif [ -f "$weights_dir/manifest.json" ]; then
       manifest="$weights_dir/manifest.json"
-    elif [ -f "$ROOT/kernels/build/manifest.json" ]; then
+    elif [ "$alias" = "whisper" ] && [ -f "$ROOT/kernels/build/manifest.json" ]; then
       manifest="$ROOT/kernels/build/manifest.json"
     else
-      echo "error: manifest.json not found for model '$model' ($alias). Ensure kernels are built." >&2
+      echo "error: manifest.json not found for model '$model' ($alias) on NPU." >&2
+      echo "No hardware NPU kernels are compiled for '$alias'. Use --device gpu or --device cpu." >&2
       exit 1
     fi
 
