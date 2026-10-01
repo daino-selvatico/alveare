@@ -20,7 +20,7 @@ import base64
 import asyncio
 import numpy as np
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Callable, Awaitable
+from typing import Dict, Any, List, Optional, Callable, Awaitable, Tuple
 import soundfile as sf
 import httpx
 
