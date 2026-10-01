@@ -169,16 +169,14 @@ def main(gguf_path=DEFAULT_GGUF, out_dir=DEFAULT_OUT):
         if "token_embd.weight" in name:
             np.save(out_dir / "token_embd.npy", data.astype(np.float16))
             # LM head if tied or untied
-            padded_vocab = int(np.ceil(data.shape[0] / 2048.0)) * 2048
             padded_hidden = int(np.ceil(data.shape[1] / 2048.0)) * 2048
-            w_combined = quantize_and_pack_tensor(data.astype(np.float32), padded_vocab, padded_hidden)
+            w_combined = quantize_and_pack_tensor(data.astype(np.float32), data.shape[0], padded_hidden)
             np.save(out_dir / "lm_head_packed.npy", w_combined)
             print(f"[quantize_qwen] Saved token_embd and packed LM head.")
 
-        elif "output.weight" in name:
-            padded_vocab = int(np.ceil(data.shape[0] / 2048.0)) * 2048
+        elif name == "output.weight":
             padded_hidden = int(np.ceil(data.shape[1] / 2048.0)) * 2048
-            w_combined = quantize_and_pack_tensor(data.astype(np.float32), padded_vocab, padded_hidden)
+            w_combined = quantize_and_pack_tensor(data.astype(np.float32), data.shape[0], padded_hidden)
             np.save(out_dir / "lm_head_packed.npy", w_combined)
             print(f"[quantize_qwen] Saved dedicated packed LM head.")
 

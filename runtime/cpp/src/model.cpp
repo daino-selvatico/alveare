@@ -678,6 +678,7 @@ void Model::run_layer(const bf16* x_bf16, int pos, int layer, bf16* out_bf16, co
     
     // 1. Input RMSNorm
     run_rmsnorm_cpu(x_bf16, lw.attn_norm.empty() ? nullptr : lw.attn_norm.data(), scratch_.x_norm.data());
+    for (int i = config_.hidden_size; i < K_padded; ++i) scratch_.x_norm[i] = bf16(0.0f);
 
     // 2. QKV Projections (NPU)
     bool is_sliding = (config_.is_gemma4() && (layer + 1) % config_.sliding_pattern_period != 0);
@@ -925,7 +926,8 @@ void Model::run_layer(const bf16* x_bf16, int pos, int layer, bf16* out_bf16, co
         int gate_stride = (K_padded / 32) * 20;
         int down_stride = (I_padded / 32) * 20;
         int intermediate_size = config_.intermediate_size;
-        for (int i = 0; i < K_padded; ++i) scratch_.x_norm2_f[i] = scratch_.x_norm2[i].to_float();
+        for (int i = 0; i < config_.hidden_size; ++i) scratch_.x_norm2_f[i] = scratch_.x_norm2[i].to_float();
+        for (int i = config_.hidden_size; i < K_padded; ++i) scratch_.x_norm2_f[i] = 0.0f;
 
         #pragma omp parallel for schedule(static)
         for (int r = 0; r < intermediate_size; ++r) {
@@ -941,6 +943,7 @@ void Model::run_layer(const bf16* x_bf16, int pos, int layer, bf16* out_bf16, co
             }
             scratch_.geglu[r] = a * u;
         }
+        for (int r = intermediate_size; r < I_padded; ++r) scratch_.geglu[r] = 0.0f;
 
         #pragma omp parallel for schedule(static)
         for (int r = 0; r < K; ++r) {

@@ -34,7 +34,7 @@ public:
 
     bool has_gemv(int N, int K) const override { return true; }
     bool has_gemm(int B, int N, int K) const override { return true; }
-    bool has_ffn_fused(int H, int I, const std::string& activation) const override { return true; }
+    bool has_ffn_fused(int H, int I, const std::string& activation) const override { return false; }
 
     WeightHandle create_gemv_weight(int N, int K, const void* packed, size_t nbytes) override;
     WeightHandle create_ffn_fused_weight(int H, int I, const std::string& activation,

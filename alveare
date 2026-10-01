@@ -238,8 +238,10 @@ resolve_weights_dir() {
     kokoro|kokoro-82m|tts)         echo "$ROOT/quantized_weights_kokoro-82m" ;;
     audio8|audio8-0.1b)            echo "$ROOT/quantized_weights_audio8-0.1b" ;;
     audio8-0.6b)                   echo "$ROOT/quantized_weights_audio8-0.6b" ;;
-    qwen|qwen3.8-27b|qwen-27b|qwen3.8|qwen2.5)
-      if [ -d "$ROOT/quantized_weights_qwen3.8-27b" ]; then
+    qwen|qwen3.8-27b|qwen-27b|qwen3.8|qwen2.5|qwen2.5-coder-14b|qwen2.5-14b)
+      if [ -d "$ROOT/quantized_weights_qwen" ]; then
+        echo "$ROOT/quantized_weights_qwen"
+      elif [ -d "$ROOT/quantized_weights_qwen3.8-27b" ]; then
         echo "$ROOT/quantized_weights_qwen3.8-27b"
       else
         echo "$ROOT/quantized_weights_qwen"
@@ -262,7 +264,7 @@ resolve_quantizer() {
     gemma3|gemma-3-1b|gemma3-1b)   echo "$ROOT/tools/quantize_gemma.py" ;;
     gemma4|gemma-4-12b|gemma4-12b) echo "$ROOT/tools/quantize_gemma4.py" ;;
     gemma4-e4b|e4b)                echo "$ROOT/tools/quantize_gemma4e.py" ;;
-    qwen|qwen3.8-27b|qwen-27b|qwen3.8|qwen2.5) echo "$ROOT/tools/quantize_qwen.py" ;;
+    qwen|qwen3.8-27b|qwen-27b|qwen3.8|qwen2.5|qwen2.5-coder-14b|qwen2.5-14b) echo "$ROOT/tools/quantize_qwen.py" ;;
     *)                             echo "" ;;
   esac
 }

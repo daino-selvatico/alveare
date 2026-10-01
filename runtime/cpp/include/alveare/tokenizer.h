@@ -60,8 +60,8 @@ private:
     std::vector<Special> specials_;
     std::vector<char> is_special_id_;                 // id -> is special
 
-    int bos_id_ = 2;
-    int eos_id_ = 1;
+    int bos_id_ = -1;
+    int eos_id_ = -1;
     int turn_end_id_ = -1;
 
     // Byte-level BPE (Qwen / GPT-2) support

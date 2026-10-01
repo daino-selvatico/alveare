@@ -281,6 +281,14 @@ void ApiServer::start(int port) {
                     } else {
                         prompt += "<|turn>model\n";
                     }
+                } else if (generator_.config().is_qwen()) {
+                    for (const auto& msg : j_req["messages"]) {
+                        std::string c = get_msg_content(msg);
+                        if (c.empty()) continue;
+                        std::string role = msg.value("role", "user");
+                        prompt += "<|im_start|>" + role + "\n" + c + "<|im_end|>\n";
+                    }
+                    prompt += "<|im_start|>assistant\n";
                 } else {
                     for (const auto& msg : j_req["messages"]) {
                         std::string c = get_msg_content(msg);
@@ -321,6 +329,10 @@ void ApiServer::start(int port) {
                         if (s.is_string()) params.stop.push_back(s.get<std::string>());
                     }
                 }
+            }
+            if (generator_.config().is_qwen()) {
+                params.stop.push_back("<|im_end|>");
+                params.stop.push_back("<|endoftext|>");
             }
 
             std::string full_response = "";

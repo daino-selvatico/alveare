@@ -239,7 +239,16 @@ def main():
             if is_whisper:
                 import torch
                 import torchaudio
-                speech, sr = torchaudio.load(audio_target)
+                try:
+                    import soundfile as sf
+                    data, sr = sf.read(audio_target)
+                    speech = torch.from_numpy(data).float()
+                    if speech.ndim == 1:
+                        speech = speech.unsqueeze(0)
+                    else:
+                        speech = speech.t()
+                except Exception:
+                    speech, sr = torchaudio.load(audio_target)
                 if speech.shape[0] > 1:
                     speech = torch.mean(speech, dim=0, keepdim=True)
                 if sr != 16000:
