@@ -492,6 +492,22 @@ ModelWeights load_weights(const std::string& dir, const ModelConfig& config, Com
             int k_tile = 256;
             auto fused = pack_ffn_fused_weights(w_gate, w_up, w_down, H_padded, I_padded, 32, k_tile);
             lw.w_ffn_fused = reg.create_ffn_fused_weight(H_padded, I_padded, act_type, fused.data(), fused.size());
+        } else if (lw.w_ffn_fused == kInvalidWeight && lw.os_gateup.empty() && !w_gate.empty() && !w_up.empty() && !w_down.empty()) {
+            if (reg.has_gemv(I_padded, H_padded) && reg.has_gemv(H_padded, I_padded)) {
+                lw.w_gate = reg.create_gemv_weight(I_padded, H_padded, w_gate.data(), w_gate.size());
+                lw.w_up = reg.create_gemv_weight(I_padded, H_padded, w_up.data(), w_up.size());
+                lw.w_down = reg.create_gemv_weight(H_padded, I_padded, w_down.data(), w_down.size());
+                if (l == 0) {
+                    std::cout << "[gpu-ffn] FFN accelerated on compute device (gate/up: "
+                              << I_padded << "x" << H_padded << ", down: " << H_padded << "x" << I_padded << ")\n";
+                }
+            }
+        }
+
+        if (!config.is_gemma4() && lw.w_gate != kInvalidWeight) {
+            w_gate.clear(); w_gate.shrink_to_fit();
+            w_up.clear(); w_up.shrink_to_fit();
+            w_down.clear(); w_down.shrink_to_fit();
         }
 
         lw.ffn_gate_bytes = std::move(w_gate);

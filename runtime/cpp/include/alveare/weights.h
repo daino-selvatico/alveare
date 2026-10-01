@@ -12,6 +12,9 @@ struct LayerWeights {
     WeightHandle w_k = kInvalidWeight;
     WeightHandle w_v = kInvalidWeight;
     WeightHandle w_o = kInvalidWeight;
+    WeightHandle w_gate = kInvalidWeight;
+    WeightHandle w_up = kInvalidWeight;
+    WeightHandle w_down = kInvalidWeight;
     WeightHandle w_ffn_fused = kInvalidWeight;
 
     // Fused Q/K/V projection (gemma4): w_q, w_k, w_v concatenated along the output

@@ -534,9 +534,13 @@ struct GpuBackend::Impl {
                                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
 
         vulkan_initialized = true;
+        if (has_subgroup_control && gemv_pipeline_wave32 != VK_NULL_HANDLE) {
+            force_wave32 = true;
+        }
         std::cout << "[GpuBackend] Successfully initialized " << device_name
                   << " (default subgroup=" << default_subgroup_sz
                   << ", subgroup control=" << (has_subgroup_control ? "supported" : "not supported")
+                  << ", active mode=" << (force_wave32 ? "Wave32" : "Wave64")
                   << ")!\n";
     }
 };

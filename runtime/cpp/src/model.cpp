@@ -922,6 +922,36 @@ void Model::run_layer(const bf16* x_bf16, int pos, int layer, bf16* out_bf16, co
         for (int i = 0; i < K; ++i) scratch_.down[i] = bf16(scratch_.acc_f[i]);
     } else if (lw.w_ffn_fused != kInvalidWeight) {
         reg_.run_ffn_fused(H_padded, I_padded, act_type, lw.w_ffn_fused, scratch_.x_norm2.data(), scratch_.down.data());
+    } else if (lw.w_gate != kInvalidWeight && lw.w_up != kInvalidWeight && lw.w_down != kInvalidWeight) {
+        int intermediate_size = config_.intermediate_size;
+        for (int i = config_.hidden_size; i < K_padded; ++i) scratch_.x_norm2[i] = bf16(0.0f);
+
+        // 1. Gate projection: (I_padded, K_padded)
+        reg_.run_gemv(I_padded, K_padded, lw.w_gate, scratch_.x_norm2.data(), scratch_.gu.data());
+
+        // 2. Up projection: (I_padded, K_padded)
+        reg_.run_gemv(I_padded, K_padded, lw.w_up, scratch_.x_norm2.data(), scratch_.gu.data() + I_padded);
+
+        // 3. Activation: act = act(gate) * up
+        const bf16* g_ptr = scratch_.gu.data();
+        const bf16* u_ptr = scratch_.gu.data() + I_padded;
+
+        #pragma omp parallel for schedule(static)
+        for (int r = 0; r < intermediate_size; ++r) {
+            float g = g_ptr[r].to_float();
+            float u = u_ptr[r].to_float();
+            float a;
+            if (act_type == "silu") {
+                a = g / (1.0f + std::exp(-g));
+            } else {
+                a = 0.5f * g * (1.0f + std::erf(g * 0.7071067811865475f));
+            }
+            scratch_.act[r] = bf16(a * u);
+        }
+        for (int r = intermediate_size; r < I_padded; ++r) scratch_.act[r] = bf16(0.0f);
+
+        // 4. Down projection: (K_padded, I_padded)
+        reg_.run_gemv(K_padded, I_padded, lw.w_down, scratch_.act.data(), scratch_.down.data());
     } else {
         int gate_stride = (K_padded / 32) * 20;
         int down_stride = (I_padded / 32) * 20;
