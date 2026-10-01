@@ -395,6 +395,18 @@ void Model::precompute_rope() {
         };
         precompute(10000.0f, config_.head_dim, cos_sin_table_sliding_);
         precompute(1000000.0f, config_.head_dim_global, cos_sin_table_full_);
+    } else if (config_.is_qwen()) {
+        cos_sin_table_full_.resize(size_t(max_seq_len) * config_.head_dim);
+        float base = 1000000.0f;
+        int dim = config_.head_dim;
+        for (int pos = 0; pos < max_seq_len; ++pos) {
+            for (int i = 0; i < dim / 2; ++i) {
+                float inv_freq = 1.0f / std::pow(base, float(i * 2) / dim);
+                float freq = pos * inv_freq;
+                cos_sin_table_full_[pos * dim + i] = bf16(std::cos(freq));
+                cos_sin_table_full_[pos * dim + dim / 2 + i] = bf16(std::sin(freq));
+            }
+        }
     } else {
         // Llama
         int dim = 64;
@@ -742,6 +754,27 @@ void Model::run_layer(const bf16* x_bf16, int pos, int layer, bf16* out_bf16, co
     }
     g_prof.npu_qkv += ms_since(t_qkv);
 
+    // Add Qwen Q/K/V bias if present
+    if (config_.is_qwen()) {
+        if (!lw.q_bias.empty()) {
+            for (int i = 0; i < N_q; ++i) {
+                scratch_.q[i] = bf16(scratch_.q[i].to_float() + lw.q_bias[i]);
+            }
+        }
+        if (has_kv) {
+            if (!lw.k_bias.empty()) {
+                for (int i = 0; i < N_kv; ++i) {
+                    scratch_.k[i] = bf16(scratch_.k[i].to_float() + lw.k_bias[i]);
+                }
+            }
+            if (!lw.v_bias.empty()) {
+                for (int i = 0; i < N_kv; ++i) {
+                    scratch_.v[i] = bf16(scratch_.v[i].to_float() + lw.v_bias[i]);
+                }
+            }
+        }
+    }
+
     // 3. QK-Norm & V-Norm (Gemma only)
     if (config_.model_type == "gemma3" || config_.is_gemma4()) {
         int head_dim_cur = config_.head_dim;
@@ -762,6 +795,12 @@ void Model::run_layer(const bf16* x_bf16, int pos, int layer, bf16* out_bf16, co
             bool g3_sliding = ((layer + 1) % config_.sliding_pattern_period != 0);
             base_freq = g3_sliding ? 10000.0f : 1000000.0f;
         }
+        run_rope_cpu_gemma(scratch_.q.data(), pos, base_freq, n_q_heads, scratch_.q_rope.data());
+        if (has_kv) {
+            run_rope_cpu_gemma(scratch_.k.data(), pos, base_freq, n_kv_heads, scratch_.k_rope.data());
+        }
+    } else if (config_.is_qwen()) {
+        float base_freq = 1000000.0f;
         run_rope_cpu_gemma(scratch_.q.data(), pos, base_freq, n_q_heads, scratch_.q_rope.data());
         if (has_kv) {
             run_rope_cpu_gemma(scratch_.k.data(), pos, base_freq, n_kv_heads, scratch_.k_rope.data());

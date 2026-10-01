@@ -19,7 +19,18 @@ except ModuleNotFoundError:
     from gguf.quants import dequantize
     from gguf.constants import GGMLQuantizationType
 
-DEFAULT_GGUF = "/home/daino/llama-mtp/models/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf"
+_CANDIDATES = [
+    "/home/daino/llama-mtp/models/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf",
+    "/home/daino/llama-mtp/models/Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf",
+    "/home/daino/llama-mtp/models/Qwen3.5-9B-UD-Q4_K_XL.gguf",
+    "/home/daino/llama-mtp/models/Qwen3.6-27B-UD-Q4_K_XL.gguf"
+]
+DEFAULT_GGUF = _CANDIDATES[0]
+for _c in _CANDIDATES:
+    if os.path.exists(_c):
+        DEFAULT_GGUF = _c
+        break
+
 DEFAULT_OUT = str(Path(__file__).resolve().parents[1] / "quantized_weights_qwen")
 
 def pad_matrix(W: np.ndarray, target_N: int, target_K: int) -> np.ndarray:
@@ -39,6 +50,24 @@ def quantize_and_pack_tensor(W: np.ndarray, target_N: int, target_K: int) -> np.
     w_combined = pack_to_combined(w_q4, scales)
     return w_combined
 
+def _extract_scalar(field, default=None):
+    if field is None:
+        return default
+    try:
+        if len(field.data) > 0:
+            d = field.parts[field.data[0]]
+            if hasattr(d, '__len__') and len(d) > 0:
+                return d[0]
+            return d
+        if len(field.parts) > 0:
+            d = field.parts[0]
+            if hasattr(d, '__len__') and len(d) > 0:
+                return d[0]
+            return d
+    except Exception:
+        pass
+    return default
+
 class QwenQuantizer(BaseQuantizer):
     """
     Quantizer for Qwen models including Qwen 2.5 / Qwen 3.8 GSQ-RCO with MTP.
@@ -57,13 +86,6 @@ def main(gguf_path=DEFAULT_GGUF, out_dir=DEFAULT_OUT):
     print(f"[quantize_qwen] Loading GGUF from {gguf_path}...")
     reader = GGUFReader(gguf_path)
 
-    # Read config metadata dynamically with fallbacks for Qwen 27B
-    arch_prefix = "qwen2"
-    if "qwen3" in reader.fields:
-        arch_prefix = "qwen3"
-    elif "qwen" in reader.fields:
-        arch_prefix = "qwen"
-
     block_count = 64
     hidden_size = 5120
     intermediate_size = 27648
@@ -71,22 +93,32 @@ def main(gguf_path=DEFAULT_GGUF, out_dir=DEFAULT_OUT):
     num_key_value_heads = 8
     head_dim = 128
     vocab_size = 152064
+    rope_freq_base = 1000000.0
 
     for k, v in reader.fields.items():
         if k.endswith(".block_count"):
-            block_count = int(v.parts[0])
+            block_count = int(_extract_scalar(v, block_count))
         elif k.endswith(".embedding_length"):
-            hidden_size = int(v.parts[0])
+            hidden_size = int(_extract_scalar(v, hidden_size))
         elif k.endswith(".feed_forward_length"):
-            intermediate_size = int(v.parts[0])
+            intermediate_size = int(_extract_scalar(v, intermediate_size))
         elif k.endswith(".attention.head_count"):
-            num_attention_heads = int(v.parts[0])
+            num_attention_heads = int(_extract_scalar(v, num_attention_heads))
         elif k.endswith(".attention.head_count_kv"):
-            num_key_value_heads = int(v.parts[0])
+            num_key_value_heads = int(_extract_scalar(v, num_key_value_heads))
         elif k.endswith(".attention.key_length"):
-            head_dim = int(v.parts[0])
+            head_dim = int(_extract_scalar(v, head_dim))
         elif k.endswith(".vocab_size"):
-            vocab_size = int(v.parts[0])
+            vocab_size = int(_extract_scalar(v, vocab_size))
+        elif k.endswith("rope.freq_base"):
+            rope_freq_base = float(_extract_scalar(v, rope_freq_base))
+
+    if head_dim == 0 and num_attention_heads > 0:
+        head_dim = hidden_size // num_attention_heads
+
+    tokens_field = reader.fields.get("tokenizer.ggml.tokens")
+    if tokens_field is not None and len(tokens_field.data) > 0:
+        vocab_size = len(tokens_field.data)
 
     config = {
         "model_type": "qwen",
@@ -100,6 +132,7 @@ def main(gguf_path=DEFAULT_GGUF, out_dir=DEFAULT_OUT):
         "max_seq_len": 4096,
         "vocab_size": vocab_size,
         "rms_norm_eps": 1e-6,
+        "rope_freq_base": rope_freq_base,
         "has_mtp": any("mtp" in t.name.lower() or "spec" in t.name.lower() for t in reader.tensors)
     }
 
@@ -151,6 +184,10 @@ def main(gguf_path=DEFAULT_GGUF, out_dir=DEFAULT_OUT):
 
         elif "norm.weight" in name:
             np.save(out_dir / f"{name}.npy", data.astype(np.float32))
+
+        elif ".bias" in name:
+            np.save(out_dir / f"{name}.npy", data.astype(np.float32))
+            print(f"[quantize_qwen] Saved bias tensor {name}")
 
         elif "attn_q.weight" in name or "attn_k.weight" in name or "attn_v.weight" in name or "attn_output.weight" in name:
             W_fp32 = data.astype(np.float32)

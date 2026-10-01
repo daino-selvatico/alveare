@@ -56,6 +56,11 @@ struct LayerWeights {
     std::vector<float> q_norm;
     std::vector<float> k_norm;
 
+    // Qwen bias vectors for Q, K, V
+    std::vector<float> q_bias;
+    std::vector<float> k_bias;
+    std::vector<float> v_bias;
+
     // Gemma-4 only: scalar applied to the whole layer output (residual included)
     // at the end of the block. 1.0 for models without a per-layer output scale.
     float output_scale = 1.0f;

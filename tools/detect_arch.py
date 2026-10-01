@@ -27,6 +27,12 @@ SUPPORTED = {
     "qwen": "qwen",
     "qwen2": "qwen",
     "qwen3": "qwen",
+    "qwen2.5": "qwen",
+    "qwen3.5": "qwen",
+    "qwen35": "qwen",
+    "qwen3.6": "qwen",
+    "qwen36": "qwen",
+    "qwen3.8": "qwen",
 }
 
 

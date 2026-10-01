@@ -187,6 +187,10 @@ ModelWeights load_weights(const std::string& dir, const ModelConfig& config, Com
             lw.post_ffw_norm = load_float_npy(dir + "/blk." + std::to_string(l) + ".post_ffw_norm.weight.npy");
             lw.q_norm = load_float_npy(dir + "/blk." + std::to_string(l) + ".attn_q_norm.weight.npy");
             lw.k_norm = load_float_npy(dir + "/blk." + std::to_string(l) + ".attn_k_norm.weight.npy");
+        } else if (config.is_qwen()) {
+            lw.q_bias = load_float_npy(dir + "/blk." + std::to_string(l) + ".attn_q.bias.npy");
+            lw.k_bias = load_float_npy(dir + "/blk." + std::to_string(l) + ".attn_k.bias.npy");
+            lw.v_bias = load_float_npy(dir + "/blk." + std::to_string(l) + ".attn_v.bias.npy");
         }
 
         // Gemma-4 applies a per-layer scalar to the block output.

@@ -83,14 +83,46 @@ GemmaTokenizer::GemmaTokenizer(const std::string& tokenizer_json_path) {
                 id_to_token_[sp.id] = sp.content;
             }
             if (sp.content == "<bos>") bos_id_ = sp.id;
-            else if (sp.content == "<eos>") eos_id_ = sp.id;
-            else if (sp.content == "<turn|>") turn_end_id = sp.id;
+            else if (sp.content == "<eos>" || sp.content == "<|endoftext|>" || sp.content == "<|im_end|>") eos_id_ = sp.id;
+            else if (sp.content == "<turn|>" || sp.content == "<|im_end|>") turn_end_id = sp.id;
             specials_.push_back(std::move(sp));
         }
     }
     std::sort(specials_.begin(), specials_.end(),
               [](const Special& a, const Special& b) { return a.content.size() > b.content.size(); });
     turn_end_id_ = turn_end_id;
+
+    // Detect byte-level BPE (e.g. Qwen / GPT-2) where space is 'Ġ' (\xc4\xa0)
+    if (vocab_.find("\xc4\xa0") != vocab_.end()) {
+        is_byte_bpe_ = true;
+        std::vector<int> bs;
+        for (int b = '!'; b <= '~'; ++b) bs.push_back(b);
+        for (int b = 0xA1; b <= 0xAC; ++b) bs.push_back(b);
+        for (int b = 0xAE; b <= 0xFF; ++b) bs.push_back(b);
+        std::vector<int> cs = bs;
+        int n = 0;
+        for (int b = 0; b < 256; ++b) {
+            if (std::find(bs.begin(), bs.end(), b) == bs.end()) {
+                bs.push_back(b);
+                cs.push_back(256 + n);
+                n++;
+            }
+        }
+        b2u_.resize(256);
+        for (size_t idx = 0; idx < bs.size(); ++idx) {
+            int b = bs[idx];
+            int cp = cs[idx];
+            std::string u;
+            if (cp < 0x80) {
+                u.push_back(static_cast<char>(cp));
+            } else if (cp < 0x800) {
+                u.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                u.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            }
+            b2u_[b] = u;
+            u2b_[u] = static_cast<uint8_t>(b);
+        }
+    }
 }
 
 void GemmaTokenizer::bpe_segment(const std::string& s, std::vector<int>& out) const {
@@ -150,13 +182,22 @@ std::vector<int> GemmaTokenizer::encode(const std::string& text, bool add_bos) c
 
     auto flush = [&]() {
         if (pending.empty()) return;
-        std::string norm;
-        norm.reserve(pending.size() + 8);
-        for (char c : pending) {
-            if (c == ' ') norm += kSpaceMarker;
-            else norm.push_back(c);
+        if (is_byte_bpe_) {
+            std::string norm;
+            norm.reserve(pending.size() * 2);
+            for (unsigned char b : pending) {
+                norm += b2u_[b];
+            }
+            bpe_segment(norm, out);
+        } else {
+            std::string norm;
+            norm.reserve(pending.size() + 8);
+            for (char c : pending) {
+                if (c == ' ') norm += kSpaceMarker;
+                else norm.push_back(c);
+            }
+            bpe_segment(norm, out);
         }
-        bpe_segment(norm, out);
         pending.clear();
     };
 
@@ -189,6 +230,24 @@ std::string GemmaTokenizer::decode(int token) const {
     if (token < static_cast<int>(is_special_id_.size()) && is_special_id_[token]) return ""; // never render special tokens
     const std::string& t = id_to_token_[token];
 
+    if (is_byte_bpe_) {
+        std::string outp;
+        outp.reserve(t.size());
+        for (size_t i = 0; i < t.size();) {
+            int len = utf8_char_len(static_cast<unsigned char>(t[i]));
+            if (i + len > t.size()) len = 1;
+            std::string u = t.substr(i, len);
+            auto it = u2b_.find(u);
+            if (it != u2b_.end()) {
+                outp.push_back(static_cast<char>(it->second));
+            } else {
+                outp += u;
+            }
+            i += len;
+        }
+        return outp;
+    }
+
     // Byte-fallback token "<0xNN>" -> raw byte.
     if (t.size() == 6 && t[0] == '<' && t[1] == '0' && t[2] == 'x' && t[5] == '>') {
         int hi = hex_val(t[3]), lo = hex_val(t[4]);
@@ -217,7 +276,12 @@ std::string GemmaTokenizer::decode(const std::vector<int>& tokens) const {
 }
 
 bool GemmaTokenizer::is_stop_token(int token) const {
-    return token == eos_id_ || (turn_end_id_ >= 0 && token == turn_end_id_);
+    if (token == eos_id_ || (turn_end_id_ >= 0 && token == turn_end_id_)) return true;
+    if (token >= 0 && token < static_cast<int>(id_to_token_.size())) {
+        const std::string& t = id_to_token_[token];
+        if (t == "<|endoftext|>" || t == "<|im_end|>" || t == "<eos>") return true;
+    }
+    return false;
 }
 
 } // namespace alveare

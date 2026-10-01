@@ -64,6 +64,11 @@ private:
     int eos_id_ = 1;
     int turn_end_id_ = -1;
 
+    // Byte-level BPE (Qwen / GPT-2) support
+    bool is_byte_bpe_ = false;
+    std::vector<std::string> b2u_;
+    std::unordered_map<std::string, uint8_t> u2b_;
+
     void bpe_segment(const std::string& normalized, std::vector<int>& out) const;
 };
 
