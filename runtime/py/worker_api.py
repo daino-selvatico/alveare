@@ -5,7 +5,7 @@ import json
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -14,6 +14,15 @@ from runtime.py.delegate import DEFAULT_ALLOWED_COMMANDS, DelegateManager
 from runtime.py.worker_engine import WorkerConfig, WorkerEngine, WorkerError
 
 WORKER_MODEL_NAMES = {"operaio", "worker", "alveare-operaio"}
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def require_local(request: Request) -> None:
+    """La delega modifica repository e lancia comandi: finché alveare non ha autenticazione
+    (piano 1.0, fase 0) è accessibile solo da questa macchina, anche se il server ascolta su 0.0.0.0."""
+    host = request.client.host if request.client else ""
+    if host not in LOOPBACK:
+        raise HTTPException(403, "delega e gestione dell'operaio sono permesse solo da localhost")
 
 
 class WorkerStartRequest(BaseModel):
@@ -78,7 +87,7 @@ def create_worker_router(service_getter: Callable[[], WorkerService]) -> APIRout
     def worker_status():
         return service_getter().engine.status_dict()
 
-    @r.post("/api/worker/start")
+    @r.post("/api/worker/start", dependencies=[Depends(require_local)])
     async def worker_start(req: WorkerStartRequest):
         svc = service_getter()
         name = req.profile or svc.cfg.default_profile
@@ -90,7 +99,7 @@ def create_worker_router(service_getter: Callable[[], WorkerService]) -> APIRout
             raise HTTPException(503, str(e))
         return svc.engine.status_dict()
 
-    @r.post("/api/worker/stop")
+    @r.post("/api/worker/stop", dependencies=[Depends(require_local)])
     async def worker_stop():
         svc = service_getter()
         await run_in_threadpool(svc.engine.stop)
@@ -104,7 +113,7 @@ def create_worker_router(service_getter: Callable[[], WorkerService]) -> APIRout
             raise HTTPException(400, "body JSON non valido")
         return await service_getter().chat_completions(body)
 
-    @r.post("/api/delegate")
+    @r.post("/api/delegate", dependencies=[Depends(require_local)])
     async def delegate(req: DelegateRequest):
         svc = service_getter()
         try:
@@ -115,11 +124,11 @@ def create_worker_router(service_getter: Callable[[], WorkerService]) -> APIRout
             job = await run_in_threadpool(svc.delegates.wait, job.id, req.wait_s)
         return job.public()
 
-    @r.get("/api/delegate")
+    @r.get("/api/delegate", dependencies=[Depends(require_local)])
     def delegate_list():
         return [j.public() for j in service_getter().delegates.jobs.values()]
 
-    @r.get("/api/delegate/{job_id}")
+    @r.get("/api/delegate/{job_id}", dependencies=[Depends(require_local)])
     def delegate_get(job_id: str, transcript: bool = False):
         job = service_getter().delegates.jobs.get(job_id)
         if not job:

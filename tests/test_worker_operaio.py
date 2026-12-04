@@ -255,3 +255,25 @@ def test_mcp_handshake_and_tools_list():
     assert out[0]["result"]["serverInfo"]["name"] == "alveare"
     assert {t["name"] for t in out[1]["result"]["tools"]} == {"delegate", "delegate_status", "ask_operaio", "operaio_status"}
     assert out[2]["result"]["isError"] is True
+
+
+def test_delegate_endpoints_are_localhost_only():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from runtime.py import worker_api
+
+    class Svc:  # servizio finto: se la guardia funziona non viene mai usato
+        def __getattr__(self, name):
+            raise AssertionError("raggiunto il servizio senza passare la guardia")
+    app = FastAPI()
+    app.include_router(worker_api.create_worker_router(lambda: Svc()))
+    remote = TestClient(app, client=("192.168.1.50", 5555))
+    for method, path in [("post", "/api/delegate"), ("get", "/api/delegate"), ("get", "/api/delegate/x"),
+                         ("post", "/api/worker/start"), ("post", "/api/worker/stop")]:
+        r = remote.post(path, json={"task": "x", "repo": "/tmp"}) if method == "post" else remote.get(path)
+        assert r.status_code == 403, (path, r.status_code)
+    local = TestClient(app, client=("127.0.0.1", 5555))
+    # da localhost la guardia lascia passare (il servizio finto allora esplode: prova che è stato raggiunto)
+    import pytest as _pt
+    with _pt.raises(AssertionError, match="senza passare la guardia"):
+        local.get("/api/delegate/x")
