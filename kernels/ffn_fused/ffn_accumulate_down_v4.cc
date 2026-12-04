@@ -1,5 +1,9 @@
 #include <stdint.h>
 #include <aie_api/aie.hpp>
+// Bytes per 32-weight Q4 block: 20 (legacy, padded) or 18 (no pad; scale at 16).
+#ifndef QBLK
+#define QBLK 20
+#endif
 
 #ifndef DIM_M
 #define DIM_M 32
@@ -33,9 +37,9 @@ void ffn_accumulate_down(const uint8_t *restrict w_down, int h_offset, int ic_of
     for (int r = 0; r < DIM_K; ++r)
         chess_prepare_for_pipelining {
         aie::accum<accfloat, 32> acc = aie::zeros<accfloat, 32>();
-        const uint8_t *row = &w_down[r * NB * 20];
+        const uint8_t *row = &w_down[r * NB * QBLK];
         for (int b = 0; b < NB; ++b) {
-            aie::vector<int8_t, 32> raw = aie::load_unaligned_v<32>((const int8_t *)(row + b * 20));
+            aie::vector<int8_t, 32> raw = aie::load_unaligned_v<32>((const int8_t *)(row + b * QBLK));
             aie::vector<int16_t, 32> qi = raw.extract<16>(0).cast_to<int4>().unpack().unpack();
             aie::vector<bfloat16, 32> wq = aie::concat(aie::to_float<bfloat16>(qi.extract<16>(0)),
                                                        aie::to_float<bfloat16>(qi.extract<16>(1)));

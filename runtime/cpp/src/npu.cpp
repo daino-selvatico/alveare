@@ -111,6 +111,7 @@ struct LoadedKernel {
 struct ResidentWeight {
     int N = 0;
     int K = 0;
+    int qblk = 20;  // bytes per 32-weight Q4 block in `bo` (20 or 18)
     xrt::bo bo;     // resident packed-weight BO, synced once
 };
 
@@ -258,6 +259,7 @@ NpuRegistry::NpuRegistry(const std::string& manifest_path, unsigned device_index
         if (s.kind == "ffn_fused") s.m = e.value("m_I", s.m);   // ffn row tile
         s.k_tile = e.value("k_tile", 0);
         s.n_cores = e.value("n_cores", 0);
+        s.qblk = e.value("qblk", 20);
         s.xclbin = e.value("xclbin", std::string{});
         s.insts = e.value("insts", std::string{});
         impl_->specs.push_back(std::move(s));
@@ -277,7 +279,15 @@ bool NpuRegistry::has_gemv(int N, int K) const {
 }
 
 bool NpuRegistry::has_gemm(int B, int N, int K) const {
-    return impl_->find_spec("gemm", N, K, B) != nullptr;
+    const KernelSpec* g = impl_->find_spec("gemm", N, K, B);
+    if (!g) return false;
+    // A batched gemm reads the RESIDENT weights created for the gemv of the same
+    // shape: if those are stored with a different Q4 block size (e.g. 18-byte
+    // gemv vs 20-byte gemm kernel), report no gemm so callers fall back to the
+    // per-token path instead of reading the buffer with the wrong stride.
+    const KernelSpec* v = impl_->find_spec("gemv", N, K, 0);
+    if (v && v->qblk != g->qblk) return false;
+    return true;
 }
 
 void NpuRegistry::ffn_fused_tiling(int H, int I, const std::string& activation,
@@ -301,6 +311,22 @@ WeightHandle NpuRegistry::create_gemv_weight(int N, int K, const void* packed,
     ResidentWeight rw;
     rw.N = N;
     rw.K = K;
+    const size_t nblk = size_t(N) * size_t(K / 32);
+    if (lk.spec.qblk == 18 && nbytes == nblk * 20) {
+        // Kernel reads 18-byte blocks: drop the 2 pad bytes of each 20-byte block
+        // (scale stays at byte 16), -10% DMA traffic for a bandwidth-bound gemv.
+        rw.bo = xrt::bo(impl_->device, nblk * 18, XRT_BO_FLAGS_HOST_ONLY,
+                        lk.kernel.group_id(3));
+        auto* dst = rw.bo.map<uint8_t*>();
+        const auto* src = static_cast<const uint8_t*>(packed);
+        for (size_t b = 0; b < nblk; ++b) std::memcpy(dst + b * 18, src + b * 20, 18);
+        rw.bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+        rw.qblk = 18;
+        impl_->weights.push_back(std::move(rw));
+        return static_cast<WeightHandle>(impl_->weights.size() - 1);
+    }
+    if (lk.spec.qblk != 20)
+        throw std::runtime_error("npu: gemv weight size does not match the kernel's qblk");
     rw.bo = xrt::bo(impl_->device, nbytes, XRT_BO_FLAGS_HOST_ONLY,
                     lk.kernel.group_id(3));
     std::memcpy(rw.bo.map<void*>(), packed, nbytes);
@@ -470,6 +496,10 @@ void NpuRegistry::run_gemm(int B, int N, int K, WeightHandle w, const void* x_bf
     if (w >= impl_->weights.size())
         throw std::runtime_error("npu: invalid weight handle");
     const ResidentWeight& rw = impl_->weights[w];
+    if (const KernelSpec* g = impl_->find_spec("gemm", N, K, B); g && g->qblk != rw.qblk)
+        throw std::runtime_error("npu: run_gemm weight stored with " + std::to_string(rw.qblk) +
+                                 "-byte Q4 blocks but the gemm kernel reads " +
+                                 std::to_string(g->qblk));
     if (rw.N != N || rw.K != K)
         throw std::runtime_error("npu: weight/shape mismatch in run_gemm: expected (" +
             std::to_string(rw.N) + ", " + std::to_string(rw.K) + "), got (" +

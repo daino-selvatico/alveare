@@ -214,13 +214,29 @@ def gemv_tiling(N: int, K: int) -> tuple[int, int, int]:
     return M, K_TILE, n_cores_for(N)   # legacy fallback (<=8 cores)
 
 
+def gemv_qblk() -> int:
+    """Bytes per 32-weight Q4 block in the device weight buffers (gemv + gemm).
+
+    18 (no pad) with the v4 kernels: -10% DMA traffic on a bandwidth-bound
+    decode; the runtime drops the pad on upload. Legacy gemv source -> 20.
+    Override with ALVEARE_GEMV_QBLK."""
+    if os.environ.get("ALVEARE_GEMV_SRC", "gemv_q_v4.cc") != "gemv_q_v4.cc":
+        return 20
+    return int(os.environ.get("ALVEARE_GEMV_QBLK", "18"))
+
+
 def compile_gemv(N: int, K: int, out: Path, force: bool = False) -> dict:
     name = f"gemv_{N}x{K}"
     xclbin = out / f"{name}.xclbin"
     insts = out / f"{name}.insts"
     m, kt, nc = gemv_tiling(N, K)
+    # v4 reads 18-byte Q4 blocks (the runtime drops the 2 pad bytes on upload):
+    # -10% DMA traffic for a bandwidth-bound kernel. Legacy source -> 20.
+    legacy = os.environ.get("ALVEARE_GEMV_SRC", "gemv_q_v4.cc") != "gemv_q_v4.cc"
+    qblk = gemv_qblk()
+    os.environ["ALVEARE_GEMV_QBLK"] = str(qblk)   # read by gemv_q_npu at compile time
     entry = {"kind": "gemv", "N": N, "K": K, "m": m, "k_tile": kt,
-             "n_cores": nc, "core": "v4",
+             "n_cores": nc, "core": "legacy" if legacy else "v4", "qblk": qblk,
              "xclbin": xclbin.name, "insts": insts.name}
     if not force and xclbin.exists() and insts.exists():
         print(f"Skipping compile of {name} ({xclbin.name} exists)")
@@ -235,8 +251,11 @@ def compile_gemm(B: int, N: int, K: int, out: Path, force: bool = False) -> dict
     name = f"gemm_{N}x{K}_b{B}"
     xclbin = out / f"{name}.xclbin"
     insts = out / f"{name}.insts"
+    # The batched gemm reads the SAME resident weight buffers as the gemv of its
+    # shape, so it must use the same Q4 block size (the runtime refuses a mismatch).
+    qblk = gemv_qblk()
     entry = {"kind": "gemm", "B": B, "N": N, "K": K, "m": M, "k_tile": K_TILE,
-             "n_cores": n_cores_for(N),
+             "n_cores": n_cores_for(N), "qblk": qblk,
              "xclbin": xclbin.name, "insts": insts.name}
     if not force and xclbin.exists() and insts.exists():
         print(f"Skipping compile of {name} ({xclbin.name} exists)")
@@ -245,6 +264,7 @@ def compile_gemm(B: int, N: int, K: int, out: Path, force: bool = False) -> dict
     with tempfile.TemporaryDirectory(prefix=f"gc_{N}x{K}_b{B}_") as tmpdir:
         env = os.environ.copy()
         env["NPU_CACHE_HOME"] = tmpdir
+        env["ALVEARE_GEMM_QBLK"] = str(qblk)
         cmd = [
             sys.executable,
             str(ROOT / "kernels" / "gemm_q" / "gemm_q.py"),

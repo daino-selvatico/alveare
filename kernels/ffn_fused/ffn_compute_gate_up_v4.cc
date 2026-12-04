@@ -3,6 +3,10 @@
 // accumulator per row, pipelined. See kernels/gemv_q/gemv_q_v4.cc.
 #include <stdint.h>
 #include <aie_api/aie.hpp>
+// Bytes per 32-weight Q4 block: 20 (legacy, padded) or 18 (no pad; scale at 16).
+#ifndef QBLK
+#define QBLK 20
+#endif
 #ifndef DIM_M
 #define DIM_M 32
 #endif
@@ -30,12 +34,12 @@ void ffn_compute_gate_up(const uint8_t *restrict w_gate, const uint8_t *restrict
         chess_prepare_for_pipelining {
         aie::accum<accfloat, 32> ag = aie::zeros<accfloat, 32>();
         aie::accum<accfloat, 32> au = aie::zeros<accfloat, 32>();
-        const uint8_t *rg = &w_gate[r * NB * 20];
-        const uint8_t *ru = &w_up[r * NB * 20];
+        const uint8_t *rg = &w_gate[r * NB * QBLK];
+        const uint8_t *ru = &w_up[r * NB * QBLK];
         for (int b = 0; b < NB; ++b) {
             aie::vector<bfloat16, 32> wg, wu;
-            dq(rg + b * 20, wg);
-            dq(ru + b * 20, wu);
+            dq(rg + b * QBLK, wg);
+            dq(ru + b * QBLK, wu);
             aie::vector<bfloat16, 32> xv = aie::load_unaligned_v<32>(&x[h_offset + b * 32]);
             ag = aie::mac(ag, wg, xv);
             au = aie::mac(au, wu, xv);
