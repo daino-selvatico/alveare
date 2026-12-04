@@ -291,6 +291,9 @@ def _run_and_verify(opts):
     # tolerance is meaningless here. Report max_diff as a sanity signal instead:
     # ~2-3 means the dataflow is correct; a huge value means it is garbage. Final
     # bit-exact validation is done against the production runtime.
+    if os.environ.get("ALVEARE_GEMV_DUMP"):
+        np.save(os.environ["ALVEARE_GEMV_DUMP"], actual.astype(np.float32))
+        np.save(os.environ["ALVEARE_GEMV_DUMP"] + ".ref.npy", expected.astype(np.float32))
     diff = np.abs(actual.astype(np.float32) - expected.astype(np.float32))
     max_diff = float(np.max(diff))
     print(f"CHECK max_diff_vs_cpu_ref={max_diff:.4f} "
