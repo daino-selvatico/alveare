@@ -167,11 +167,14 @@ struct NpuRegistry::Impl {
 
     LoadedKernel& ensure_loaded(const std::string& kind, int N, int K, int B, int H = 0, int I = 0, const std::string& act = "") {
         const std::string key = shape_key(kind, N, K, B, H, I, act);
-        if (key != g_last_key) {
+        // Count a switch only when the hardware context (xclbin) changes.
+        const KernelSpec* sw_spec = find_spec(kind, N, K, B, H, I, act);
+        const std::string ctx_key = sw_spec ? sw_spec->xclbin : key;
+        if (ctx_key != g_last_key) {
             ++g_switches;
             if (npu_gemv_prof_on() && g_switches < 30)
-                std::cerr << "[switch " << g_switches << "] " << g_last_key << " -> " << key << "\n";
-            g_last_key = key;
+                std::cerr << "[switch " << g_switches << "] " << g_last_key << " -> " << ctx_key << "\n";
+            g_last_key = ctx_key;
         }
         auto it = loaded.find(key);
         if (it != loaded.end()) {
@@ -188,10 +191,24 @@ struct NpuRegistry::Impl {
             try {
                 LoadedKernel lk;
                 lk.spec = *spec;
-                lk.xclbin = xrt::xclbin(manifest_dir + '/' + spec->xclbin);
-                device.register_xclbin(lk.xclbin);
-                lk.ctx = xrt::hw_context(device, lk.xclbin.get_uuid());
-                lk.kernel = xrt::kernel(lk.ctx, kernel_name);
+                // Manifest entries that name the SAME xclbin (e.g. runtime-N gemv
+                // kernels whose device config is identical and only the insts
+                // differ) share one hardware context: alternating them costs no
+                // ~2.5 ms context switch. xrt handles are reference-counted, so
+                // evicting one entry keeps the shared context alive for the others.
+                const LoadedKernel* sib = nullptr;
+                for (const auto& kv : loaded)
+                    if (kv.second.spec.xclbin == spec->xclbin) { sib = &kv.second; break; }
+                if (sib) {
+                    lk.xclbin = sib->xclbin;
+                    lk.ctx = sib->ctx;
+                    lk.kernel = sib->kernel;
+                } else {
+                    lk.xclbin = xrt::xclbin(manifest_dir + '/' + spec->xclbin);
+                    device.register_xclbin(lk.xclbin);
+                    lk.ctx = xrt::hw_context(device, lk.xclbin.get_uuid());
+                    lk.kernel = xrt::kernel(lk.ctx, kernel_name);
+                }
 
                 const auto instrs = load_instrs(spec->insts);
                 lk.ninstr = static_cast<uint32_t>(instrs.size());

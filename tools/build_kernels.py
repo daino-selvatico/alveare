@@ -238,13 +238,59 @@ def compile_gemv(N: int, K: int, out: Path, force: bool = False) -> dict:
     entry = {"kind": "gemv", "N": N, "K": K, "m": m, "k_tile": kt,
              "n_cores": nc, "core": "legacy" if legacy else "v4", "qblk": qblk,
              "xclbin": xclbin.name, "insts": insts.name}
+    # Runtime-N (32-core v4 path): the core programs no longer depend on N, so
+    # every gemv with the same (K, m, k_tile, qblk) has an identical device config
+    # and can share ONE xclbin / hardware context; only the insts differ. The
+    # runtime then switches between those shapes with no ~2.5-3.5 ms context swap.
+    runtime_n = (not legacy and nc == 32
+                 and os.environ.get("ALVEARE_GEMV_RUNTIME_N", "1") == "1")
+    if runtime_n:
+        os.environ["ALVEARE_GEMV_RUNTIME_N"] = "1"
     if not force and xclbin.exists() and insts.exists():
         print(f"Skipping compile of {name} ({xclbin.name} exists)")
-        return entry
-
-    gemv_q_npu.specialize(N=N, K=K, m=m, k_tile=kt).compile(
-        xclbin_path=str(xclbin), inst_path=str(insts))
+    else:
+        gemv_q_npu.specialize(N=N, K=K, m=m, k_tile=kt).compile(
+            xclbin_path=str(xclbin), inst_path=str(insts))
+    if runtime_n:
+        _share_gemv_context(entry, xclbin, out, f"gemv_ctx_k{K}_m{m}_kt{kt}_q{qblk}.xclbin")
     return entry
+
+
+def _device_config_signature(xclbin: Path) -> str | None:
+    """Hash of everything that configures the array (PDI + CDOs), or None."""
+    import hashlib
+    prj = xclbin.with_suffix(".prj")
+    parts = ["main.pdi", "main_aie_cdo_elfs.bin", "main_aie_cdo_init.bin",
+             "main_aie_cdo_enable.bin"]
+    h = hashlib.sha256()
+    for f in parts:
+        fp = prj / f
+        if not fp.exists():
+            return None
+        h.update(fp.read_bytes())
+    return h.hexdigest()
+
+
+def _share_gemv_context(entry: dict, xclbin: Path, out: Path, canon_name: str) -> None:
+    """Point `entry` at a shared xclbin when its device config is identical.
+
+    Verified, not assumed: the PDI/CDO hash of this build must equal the one
+    recorded for the shared xclbin (gemv_ctx.json); otherwise the entry keeps
+    its own xclbin (and its own hardware context)."""
+    reg_path = out / "gemv_ctx.json"
+    reg = json.loads(reg_path.read_text()) if reg_path.exists() else {}
+    sig = _device_config_signature(xclbin)
+    if sig is None:
+        return
+    canon = out / canon_name
+    if canon_name not in reg or not canon.exists():
+        shutil.copy(xclbin, canon)
+        reg[canon_name] = sig
+        reg_path.write_text(json.dumps(reg, indent=1))
+    if reg[canon_name] == sig:
+        entry["xclbin"] = canon_name
+    else:
+        print(f"[runtime-N] {xclbin.name}: device config differs from {canon_name}; not shared")
 
 
 def compile_gemm(B: int, N: int, K: int, out: Path, force: bool = False) -> dict:

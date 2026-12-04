@@ -152,6 +152,11 @@ def gemv_q_npu(
             for r in range(n_aie_rows):
                 Y_l1l2[r][col] = ysub[r]
 
+        # ALVEARE_GEMV_RUNTIME_N=1: each pass of the cores' while(true) loop does ONE
+        # output m-tile, so the core programs (and the whole xclbin) no longer depend
+        # on N; only the runtime sequence (insts) streams N/(32*m) tiles per core.
+        # Kernels with the same K/m/k_tile can then share one hardware context.
+        core_tiles = 1 if os.environ.get("ALVEARE_GEMV_RUNTIME_N") == "1" else tpc
         workers = Worker.grid(
             n_aie_rows,
             n_aie_cols,
@@ -163,7 +168,7 @@ def gemv_q_npu(
                     Y_l1l2[row][col].prod(),
                     zero_kernel,
                     gemv_kernel,
-                    tpc,
+                    core_tiles,
                     kt,
                 ],
                 stack_size=0xF00,
