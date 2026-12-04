@@ -11,15 +11,20 @@
 #ifndef DIM_K
 #define DIM_K 256
 #endif
+// Bytes per Q4 block of 32 weights: 20 = legacy (16 nibbles + bf16 scale + 2 pad),
+// 18 = packed (no pad; -10% DMA traffic). The scale is at byte 16 in both.
+#ifndef QBLK
+#define QBLK 20
+#endif
 extern "C" {
 void gemv_q(const uint8_t *restrict w_combined, const bfloat16 *restrict x, bfloat16 *restrict y) {
   constexpr int NB = DIM_K / 32;
   for (int r = 0; r < DIM_M; ++r)
     chess_prepare_for_pipelining {
     aie::accum<accfloat, 32> acc = aie::zeros<accfloat, 32>();
-    const uint8_t *row = &w_combined[r * NB * 20];
+    const uint8_t *row = &w_combined[r * NB * QBLK];
     for (int b = 0; b < NB; ++b) {
-      const uint8_t *blk = row + b * 20;
+      const uint8_t *blk = row + b * QBLK;
       // One 32-byte unaligned load covers nibbles (bytes 0..15) and the scale (16..17).
       // NOTE: a separate scalar `*(bfloat16*)&blk[16]` is MISCOMPILED by Peano here
       // (it extracts lane 8 of the raw aligned load, before the vshift realignment).
