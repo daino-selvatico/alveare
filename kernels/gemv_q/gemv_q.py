@@ -1,4 +1,5 @@
 import argparse
+import os
 from pathlib import Path
 import numpy as np
 from ml_dtypes import bfloat16
@@ -50,7 +51,7 @@ def gemv_q_npu(
 
     gemv_kernel = ExternalFunction(
         "gemv_q",
-        source_file=str(Path(__file__).parent / "gemv_q.cc"),
+        source_file=str(Path(__file__).parent / os.environ.get("ALVEARE_GEMV_SRC", "gemv_q.cc")),
         arg_types=[w_ty, x_ty, y_ty],
         compile_flags=kernel_flags,
         include_dirs=[cxx_header_path()],
@@ -264,9 +265,9 @@ def _run_and_verify(opts):
     
     # Create NPU tensors
     dev = _resolve_full_device(opts)
-    w_combined_t = iron.tensor(w_combined_np.reshape(-1), dtype=np.uint8, device=dev)
-    x_t = iron.tensor(x_np.astype(bfloat16), dtype=bfloat16, device=dev)
-    y_t = iron.zeros(opts.N, dtype=bfloat16, device=dev)
+    w_combined_t = iron.tensor(w_combined_np.reshape(-1), dtype=np.uint8, device="npu")
+    x_t = iron.tensor(x_np.astype(bfloat16), dtype=bfloat16, device="npu")
+    y_t = iron.zeros(opts.N, dtype=bfloat16, device="npu")
     
     bench = run_iters(
         gemv_q_npu,
