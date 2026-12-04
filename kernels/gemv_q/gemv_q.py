@@ -51,7 +51,7 @@ def gemv_q_npu(
 
     gemv_kernel = ExternalFunction(
         "gemv_q",
-        source_file=str(Path(__file__).parent / os.environ.get("ALVEARE_GEMV_SRC", "gemv_q.cc")),
+        source_file=str(Path(__file__).parent / os.environ.get("ALVEARE_GEMV_SRC", "gemv_q_v4.cc")),
         arg_types=[w_ty, x_ty, y_ty],
         compile_flags=kernel_flags,
         include_dirs=[cxx_header_path()],

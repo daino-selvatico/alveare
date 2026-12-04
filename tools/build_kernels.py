@@ -190,18 +190,36 @@ def enumerate_shapes(weights_dir: Path, num_layers: int, model_type: str = "") -
     return gemv_shapes, ffn_shapes
 
 
+def gemv_tiling(N: int, K: int) -> tuple[int, int, int]:
+    """(m, k_tile, n_cores) for the v4 gemv core loop.
+
+    The v4 kernel (kernels/gemv_q/gemv_q_v4.cc) is ~15 bundles per 32 weights, so
+    per-call/per-row overheads now matter: a bigger k_tile amortizes them
+    (16384x4096: k256 1852 us -> k1024 1032 us). m=16 keeps the 4-row memtile
+    split and the L1 double-buffers small (16 x 1280 x 20/32 = 12.8 KB). The host
+    weight layout is row-major regardless of (m, k_tile), so this is xclbin-only.
+    """
+    for m in (16, 32):
+        if N % (32 * m) == 0:
+            for kt in (1280, 1024, 512, 256):
+                if K % kt == 0:
+                    return m, kt, 32
+    return M, K_TILE, n_cores_for(N)   # legacy fallback (<=8 cores)
+
+
 def compile_gemv(N: int, K: int, out: Path, force: bool = False) -> dict:
     name = f"gemv_{N}x{K}"
     xclbin = out / f"{name}.xclbin"
     insts = out / f"{name}.insts"
-    entry = {"kind": "gemv", "N": N, "K": K, "m": M, "k_tile": K_TILE,
-             "n_cores": n_cores_for(N),
+    m, kt, nc = gemv_tiling(N, K)
+    entry = {"kind": "gemv", "N": N, "K": K, "m": m, "k_tile": kt,
+             "n_cores": nc, "core": "v4",
              "xclbin": xclbin.name, "insts": insts.name}
     if not force and xclbin.exists() and insts.exists():
         print(f"Skipping compile of {name} ({xclbin.name} exists)")
         return entry
 
-    gemv_q_npu.specialize(N=N, K=K, m=M, k_tile=K_TILE).compile(
+    gemv_q_npu.specialize(N=N, K=K, m=m, k_tile=kt).compile(
         xclbin_path=str(xclbin), inst_path=str(insts))
     return entry
 
