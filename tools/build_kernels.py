@@ -59,20 +59,24 @@ def n_cores_for(N: int) -> int:
     return 1
 
 
-def ffn_n_cores_for(I: int) -> int:
+def ffn_n_cores_for(I: int, m_I: int = M) -> int:
     """Mirror the core-count heuristic in ffn_fused.py."""
-    if I % (32 * M) == 0:
-        return 32
-    elif I % (16 * M) == 0:
-        return 16
-    elif I % (8 * M) == 0:
-        return 8
-    elif I % (4 * M) == 0:
-        return 4
-    elif I % (2 * M) == 0:
-        return 2
-    else:
-        return 1
+    for n in (32, 16, 8, 4, 2):
+        if I % (n * m_I) == 0:
+            return n
+    return 1
+
+
+def ffn_m_I(I: int) -> int:
+    """Row tile of the fused FFN. m_I=64 gives every `down` row 2 Q4 blocks, so
+    the v4 core loop amortizes its per-row reduce (4096x16384: 5.07 -> 4.10 ms,
+    2560x10240: 2.27 -> 1.73 ms, same error); 128 does not fit L1. The runtime
+    reads m_I from the manifest and packs the weights accordingly.
+
+    Opt-in (ALVEARE_FFN_MI=64): in the real 12B decode the v4 FFN already runs at
+    ~40 GB/s (DMA-bound), so m_I=64 measured no end-to-end gain (151 vs 152 ms)."""
+    want = int(os.environ.get("ALVEARE_FFN_MI", M))
+    return want if want != M and I % (32 * want) == 0 else M
 
 
 def kernel_key(e: dict) -> tuple:
@@ -108,12 +112,15 @@ def parse_xclbin_filename(xclbin_path: Path) -> dict | None:
             "n_cores": n_cores_for(N),
             "xclbin": fname, "insts": insts_path.name
         }
-    m = re.match(r"^ffn_fused_(\d+)x(\d+)_([a-zA-Z0-9_]+)\.xclbin$", fname)
+    # m_I != 32 is encoded in the filename ("_m64") because the runtime packs the
+    # FFN weights by it: recovering a manifest with the wrong m_I gives garbage.
+    m = re.match(r"^ffn_fused_(\d+)x(\d+)_([a-zA-Z]+)(?:_m(\d+))?\.xclbin$", fname)
     if m:
         H, I, act = int(m.group(1)), int(m.group(2)), m.group(3)
+        m_I = int(m.group(4)) if m.group(4) else M
         return {
-            "kind": "ffn_fused", "H": H, "I": I, "m_I": M, "k_tile": K_TILE,
-            "activation": act, "n_cores": ffn_n_cores_for(I),
+            "kind": "ffn_fused", "H": H, "I": I, "m_I": m_I, "k_tile": K_TILE,
+            "activation": act, "n_cores": ffn_n_cores_for(I, m_I),
             "xclbin": fname, "insts": insts_path.name
         }
     return None
@@ -269,11 +276,12 @@ def compile_gemm(B: int, N: int, K: int, out: Path, force: bool = False) -> dict
 
 
 def compile_ffn_fused(H: int, I: int, activation: str, out: Path, force: bool = False) -> dict:
-    name = f"ffn_fused_{H}x{I}_{activation}"
+    m_I = ffn_m_I(I)
+    name = f"ffn_fused_{H}x{I}_{activation}" + (f"_m{m_I}" if m_I != M else "")
     xclbin = out / f"{name}.xclbin"
     insts = out / f"{name}.insts"
-    n_cores = ffn_n_cores_for(I)
-    entry = {"kind": "ffn_fused", "H": H, "I": I, "m_I": M, "k_tile": K_TILE, "activation": activation,
+    n_cores = ffn_n_cores_for(I, m_I)
+    entry = {"kind": "ffn_fused", "H": H, "I": I, "m_I": m_I, "k_tile": K_TILE, "activation": activation,
              "n_cores": n_cores,
              "xclbin": xclbin.name, "insts": insts.name}
     if not force and xclbin.exists() and insts.exists():
@@ -286,7 +294,7 @@ def compile_ffn_fused(H: int, I: int, activation: str, out: Path, force: bool = 
     # cache path (same source/flags/device) self-verifies and runs correctly. So warm
     # the cache with a no-arg compile() and copy the correct artifacts into out/.
     cached_xclbin, cached_insts = ffn_fused_npu.specialize(
-        H=H, I=I, m_I=M, k_tile=K_TILE, activation=activation).compile()
+        H=H, I=I, m_I=m_I, k_tile=K_TILE, activation=activation).compile()
     shutil.copy(cached_xclbin, xclbin)
     shutil.copy(cached_insts, insts)
     return entry

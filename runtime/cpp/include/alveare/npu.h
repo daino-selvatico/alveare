@@ -67,6 +67,7 @@ public:
     bool has_gemv(int N, int K) const override;
     bool has_gemm(int B, int N, int K) const override;
     bool has_ffn_fused(int H, int I, const std::string& activation) const override;
+    void ffn_fused_tiling(int H, int I, const std::string& activation, int& m_I, int& k_tile) const override;
 
     // Upload packed weights of logical shape (N, K) -- laid out (N, K/32*20)
     // uint8, Q4_0 -- into a resident device BO once. The returned handle is

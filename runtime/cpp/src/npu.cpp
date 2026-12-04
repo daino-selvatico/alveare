@@ -255,6 +255,7 @@ NpuRegistry::NpuRegistry(const std::string& manifest_path, unsigned device_index
         s.I = e.value("I", 0);
         s.activation = e.value("activation", std::string{});
         s.m = e.value("m", 0);
+        if (s.kind == "ffn_fused") s.m = e.value("m_I", s.m);   // ffn row tile
         s.k_tile = e.value("k_tile", 0);
         s.n_cores = e.value("n_cores", 0);
         s.xclbin = e.value("xclbin", std::string{});
@@ -277,6 +278,17 @@ bool NpuRegistry::has_gemv(int N, int K) const {
 
 bool NpuRegistry::has_gemm(int B, int N, int K) const {
     return impl_->find_spec("gemm", N, K, B) != nullptr;
+}
+
+void NpuRegistry::ffn_fused_tiling(int H, int I, const std::string& activation,
+                                   int& m_I, int& k_tile) const {
+    m_I = 32; k_tile = 256;
+    for (const auto& ks : impl_->specs)
+        if (ks.kind == "ffn_fused" && ks.H == H && ks.I == I && ks.activation == activation) {
+            if (ks.m > 0) m_I = ks.m;
+            if (ks.k_tile > 0) k_tile = ks.k_tile;
+            return;
+        }
 }
 
 bool NpuRegistry::has_ffn_fused(int H, int I, const std::string& activation) const {

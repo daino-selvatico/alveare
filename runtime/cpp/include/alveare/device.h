@@ -50,6 +50,12 @@ public:
     virtual bool has_gemv(int N, int K) const = 0;
     virtual bool has_gemm(int B, int N, int K) const = 0;
     virtual bool has_ffn_fused(int H, int I, const std::string& activation) const = 0;
+    // Row tile (m_I) and k_tile of the fused-FFN kernel for this shape; the
+    // packed weight layout depends on both. Defaults: the original 32 / 256.
+    virtual void ffn_fused_tiling(int H, int I, const std::string& activation,
+                                  int& m_I, int& k_tile) const {
+        (void)H; (void)I; (void)activation; m_I = 32; k_tile = 256;
+    }
 
     // Weight buffer registration
     virtual WeightHandle create_gemv_weight(int N, int K, const void* packed, size_t nbytes) = 0;
