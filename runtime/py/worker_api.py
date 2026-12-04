@@ -1,0 +1,133 @@
+"""Endpoint HTTP dell'operaio locale e della delega (router FastAPI montato dal control server)."""
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Dict, List, Optional
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
+
+from runtime.py.delegate import DEFAULT_ALLOWED_COMMANDS, DelegateManager
+from runtime.py.worker_engine import WorkerConfig, WorkerEngine, WorkerError
+
+WORKER_MODEL_NAMES = {"operaio", "worker", "alveare-operaio"}
+
+
+class WorkerStartRequest(BaseModel):
+    profile: Optional[str] = None
+
+
+class DelegateRequest(BaseModel):
+    task: str
+    repo: str
+    allowed_commands: Optional[List[str]] = None
+    max_turns: int = 30
+    wait_s: float = 0  # >0: attende fino a tanto la fine del lavoro prima di rispondere
+
+
+class WorkerService:
+    def __init__(self, cfg_dict: Optional[Dict[str, Any]], log: Callable[[str], None]):
+        self.cfg = WorkerConfig.from_dict(cfg_dict)
+        self.engine = WorkerEngine(self.cfg, log=log)
+        self.delegates = DelegateManager(self.engine.chat, log=log)
+
+    async def chat_completions(self, body: Dict[str, Any]):
+        engine = self.engine
+        if not body.get("stream"):
+            try:
+                data = await run_in_threadpool(engine.chat, body)
+            except WorkerError as e:
+                raise HTTPException(status_code=503, detail=str(e))
+            return JSONResponse(content=data)
+
+        # streaming: si prende il posto in coda (in un thread, l'attesa può essere lunga), poi si inoltra
+        await run_in_threadpool(engine.serial.acquire)
+        try:
+            prepared = await run_in_threadpool(engine.prepare, body)
+        except WorkerError as e:
+            engine.serial.release()
+            raise HTTPException(status_code=503, detail=str(e))
+        except Exception:
+            engine.serial.release()
+            raise
+
+        async def gen():
+            try:
+                async with httpx.AsyncClient(timeout=engine.cfg.request_timeout_s) as client:
+                    async with client.stream("POST", f"{engine.base_url}/v1/chat/completions", json=prepared) as r:
+                        async for chunk in r.aiter_bytes():
+                            yield chunk
+            except httpx.HTTPError as e:
+                yield f"data: {json.dumps({'error': {'message': f'operaio: {e}'}})}\n\n".encode()
+            finally:
+                import time as _t
+                engine.last_used = _t.time()
+                engine.requests_served += 1
+                engine.serial.release()
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+def create_worker_router(service_getter: Callable[[], WorkerService]) -> APIRouter:
+    r = APIRouter()
+
+    @r.get("/api/worker/status")
+    def worker_status():
+        return service_getter().engine.status_dict()
+
+    @r.post("/api/worker/start")
+    async def worker_start(req: WorkerStartRequest):
+        svc = service_getter()
+        name = req.profile or svc.cfg.default_profile
+        if name not in svc.cfg.profiles:
+            raise HTTPException(400, f"profilo sconosciuto '{name}'")
+        try:
+            await run_in_threadpool(svc.engine.ensure, svc.cfg.profiles[name])
+        except WorkerError as e:
+            raise HTTPException(503, str(e))
+        return svc.engine.status_dict()
+
+    @r.post("/api/worker/stop")
+    async def worker_stop():
+        svc = service_getter()
+        await run_in_threadpool(svc.engine.stop)
+        return svc.engine.status_dict()
+
+    @r.post("/v1/worker/chat/completions")
+    async def worker_chat(request: Request):
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, "body JSON non valido")
+        return await service_getter().chat_completions(body)
+
+    @r.post("/api/delegate")
+    async def delegate(req: DelegateRequest):
+        svc = service_getter()
+        try:
+            job = svc.delegates.submit(req.task, req.repo, req.allowed_commands, req.max_turns)
+        except (ValueError, RuntimeError) as e:
+            raise HTTPException(400, str(e))
+        if req.wait_s > 0:
+            job = await run_in_threadpool(svc.delegates.wait, job.id, req.wait_s)
+        return job.public()
+
+    @r.get("/api/delegate")
+    def delegate_list():
+        return [j.public() for j in service_getter().delegates.jobs.values()]
+
+    @r.get("/api/delegate/{job_id}")
+    def delegate_get(job_id: str, transcript: bool = False):
+        job = service_getter().delegates.jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "lavoro non trovato")
+        return job.public(with_transcript=transcript)
+
+    @r.get("/api/delegate-defaults")
+    def delegate_defaults():
+        return {"allowed_commands": DEFAULT_ALLOWED_COMMANDS}
+
+    return r

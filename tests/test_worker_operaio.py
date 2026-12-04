@@ -1,0 +1,257 @@
+"""Test dell'operaio locale (worker_engine), della delega (delegate) e del server MCP.
+
+Non serve una GPU: llama-server è sostituito da un finto server HTTP (tests/fixtures/fake_llama_server.py).
+"""
+import json
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from runtime.py.worker_engine import (  # noqa: E402
+    Profile, WorkerConfig, WorkerEngine, WorkerError, build_command, check_ram, choose_profile, estimate_tokens)
+from runtime.py.delegate import DelegateManager, Toolbox, DEFAULT_ALLOWED_COMMANDS  # noqa: E402
+
+FAKE = ROOT / "tests" / "fixtures" / "fake_llama_server.py"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_worker_log(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALVEARE_WORKER_LOG", str(tmp_path / "operaio.log"))
+
+
+def _free_port():
+    import socket
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+
+def _cfg(tmp_path, **kw):
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"\0" * 1024)
+    wrapper = tmp_path / "llama-server"
+    wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {FAKE} \"$@\"\n")
+    wrapper.chmod(0o755)
+    base = dict(binary=str(wrapper), model_path=str(model), port=_free_port(), use_scope=False, nice=0,
+                vram_gb=0, ram_margin_gb=1, startup_timeout_s=20, idle_unload_s=0)
+    base.update(kw)
+    return WorkerConfig.from_dict(base)
+
+
+# ----------------------------------------------------------------------------- governo
+
+def test_config_override_profiles():
+    cfg = WorkerConfig.from_dict({"profiles": {"fast": {"ncmoe": 30}, "tiny": {"ctx": 8192}}, "port": 9999})
+    assert cfg.profiles["fast"].ncmoe == 30 and cfg.profiles["fast"].mtp is True
+    assert cfg.profiles["tiny"].ctx == 8192 and cfg.port == 9999
+    with pytest.raises(WorkerError):
+        WorkerConfig.from_dict({"default_profile": "nope"})
+
+
+def test_choose_profile():
+    cfg = WorkerConfig()
+    assert choose_profile(cfg, 1000, 1000).name == "fast"
+    assert choose_profile(cfg, 100_000, 2000).name == "long"
+    # profilo già caricato che basta: si tiene (niente riavvio)
+    assert choose_profile(cfg, 1000, 1000, current="long").name == "long"
+    with pytest.raises(WorkerError, match="troppo grande"):
+        choose_profile(cfg, 300_000, 1000)
+    with pytest.raises(WorkerError, match="contesto"):
+        choose_profile(cfg, 100_000, 1000, requested="fast")
+    with pytest.raises(WorkerError, match="sconosciuto"):
+        choose_profile(cfg, 10, 10, requested="boh")
+
+
+def test_estimate_tokens_scales_with_content():
+    small = estimate_tokens({"messages": [{"role": "user", "content": "ciao"}]})
+    big = estimate_tokens({"messages": [{"role": "user", "content": "x" * 32000}], "tools": [{"a": "b" * 3200}]})
+    assert small < 50 and 10_000 < big < 12_000
+
+
+def test_build_command_profiles():
+    cfg = WorkerConfig(use_scope=True, nice=5)
+    fast = build_command(cfg, cfg.profiles["fast"], scope_available=True)
+    assert fast[:3] == ["systemd-run", "--user", "--scope"] and "CPUWeight=50" in fast
+    assert fast[fast.index("-ncmoe") + 1] == "28" and "--fit" in fast and fast[fast.index("--fit") + 1] == "off"
+    assert "draft-mtp" in fast and fast[fast.index("--reasoning") + 1] == "off"
+    assert fast[fast.index("--cache-ram") + 1] == "8192" and fast[fast.index("-np") + 1] == "1"
+    long_ = build_command(cfg, cfg.profiles["long"], scope_available=False)
+    assert long_[0] == "nice" and "-ncmoe" not in long_ and long_[long_.index("--fit") + 1] == "on"
+    thinking = build_command(WorkerConfig(use_scope=False, nice=0), Profile("t", 4096, thinking=True, mtp=False))
+    assert thinking[thinking.index("--reasoning") + 1] == "on" and "--spec-type" not in thinking
+
+
+def test_check_ram(tmp_path):
+    m = tmp_path / "m.gguf"
+    with open(m, "wb") as f:
+        f.truncate(int(20e9))  # file sparso da 20 GB
+    cfg = WorkerConfig(model_path=str(m), vram_gb=10, ram_margin_gb=6)
+    check_ram(cfg, 20.0)  # serve 10+2+6 = 18
+    with pytest.raises(WorkerError, match="RAM insufficiente"):
+        check_ram(cfg, 15.0)
+
+
+# ----------------------------------------------------------------------------- motore (finto llama-server)
+
+def test_engine_start_chat_switch_and_stop(tmp_path):
+    cfg = _cfg(tmp_path, profiles={"fast": {"ctx": 4096}, "long": {"ctx": 65536}})
+    eng = WorkerEngine(cfg, log=lambda m: None, mem_available=lambda: 64.0)
+    try:
+        r = eng.chat({"messages": [{"role": "user", "content": "ciao"}], "max_tokens": 64})
+        assert r["choices"][0]["message"]["content"].startswith("eco:") and eng.profile.name == "fast"
+        assert r["_seen"]["model"] == "operaio" and r["_seen"]["cache_prompt"] is True
+        pid = eng.process.pid
+        eng.chat({"messages": [{"role": "user", "content": "x" * 40000}], "max_tokens": 64})
+        assert eng.profile.name == "long" and eng.process.pid != pid  # riavvio con profilo più ampio
+        args = json.loads((tmp_path / "args.json").read_text()) if (tmp_path / "args.json").exists() else None
+        assert eng.status_dict()["status"] == "running" and eng.requests_served == 2
+    finally:
+        eng.shutdown()
+    assert eng.status_dict()["status"] == "stopped" and eng.process is None
+
+
+def test_engine_refuses_when_ram_low(tmp_path):
+    cfg = _cfg(tmp_path)
+    eng = WorkerEngine(cfg, log=lambda m: None, mem_available=lambda: 0.5)
+    with pytest.raises(WorkerError, match="RAM insufficiente"):
+        eng.chat({"messages": [{"role": "user", "content": "ciao"}]})
+    assert eng.status == "error" and eng.process is None
+    eng.shutdown()
+
+
+def test_engine_reports_crash_on_startup(tmp_path):
+    cfg = _cfg(tmp_path)
+    Path(cfg.binary).write_text("#!/bin/sh\necho 'cudaMalloc failed: out of memory' >&2\nexit 1\n")
+    eng = WorkerEngine(cfg, log=lambda m: None, mem_available=lambda: 64.0)
+    with pytest.raises(WorkerError, match="out of memory"):
+        eng.ensure(cfg.profiles["fast"])
+    eng.shutdown()
+
+
+def test_engine_idle_unload(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, idle_unload_s=1)
+    eng = WorkerEngine(cfg, log=lambda m: None, mem_available=lambda: 64.0)
+    try:
+        eng.ensure(cfg.profiles["fast"])
+        eng.last_used = time.time() - 10
+        # il watcher controlla ogni 30 s: lo si invoca direttamente con un evento che scatta subito
+        eng._stop_idle.set(); eng._idle_thread.join(timeout=5); eng._stop_idle.clear()
+        assert eng.is_alive()
+        import threading
+        t = threading.Thread(target=eng._idle_watcher, daemon=True)
+        monkeypatch.setattr(eng._stop_idle, "wait", lambda s: (eng._stop_idle.is_set()))
+        t.start()
+        deadline = time.time() + 15
+        while eng.is_alive() and time.time() < deadline:
+            time.sleep(0.2)
+        assert not eng.is_alive()
+    finally:
+        eng._stop_idle.set()
+        eng.shutdown()
+
+
+# ----------------------------------------------------------------------------- toolbox e delega
+
+def test_toolbox_confinement(tmp_path):
+    (tmp_path / "a.py").write_text("x = 1\n")
+    (tmp_path / ".git").mkdir()
+    tb = Toolbox(tmp_path, DEFAULT_ALLOWED_COMMANDS, command_timeout_s=30)
+    assert "ERRORE" in tb.run("read_file", {"path": "../etc/passwd"})
+    assert "ERRORE" in tb.run("read_file", {"path": ".git/config"})
+    assert tb.run("read_file", {"path": "/a.py"}).endswith("x = 1")  # assoluto = relativo alla root
+    assert "ERRORE" in tb.run("edit_file", {"path": "a.py", "old": "y", "new": "z"})
+    for bad in ["rm -rf .", "pytest --basetemp=/home", "pytest ../x", "git diff --output=/tmp/x",
+                "python -m pytest -o cache_dir=/", "pytest /etc", "bash -c ls"]:
+        assert "non permesso" in tb.run("run_command", {"command": bad}), bad
+    assert tb.run("run_command", {"command": "ls"}).startswith("[exit 0]")
+    # i comandi trovano prima il venv del repo, poi l'interprete di alveare
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    path = tb.command_env()["PATH"].split(":")
+    assert path[0] == str(tmp_path / ".venv" / "bin") and path[1] == str(Path(sys.executable).parent)
+    assert "ERRORE" in tb.run("nope", {})
+
+
+def _git_repo(path: Path) -> Path:
+    path.mkdir()
+    (path / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    (path / "test_calc.py").write_text("from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n")
+    for c in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]):
+        subprocess.run(["git", "-C", str(path), *c], check=True)
+    return path
+
+
+def _scripted_chat(script):
+    calls = iter(script)
+
+    def chat(body):
+        assert body["tools"] and body["messages"][0]["role"] == "system"
+        step = next(calls)
+        msg = {"role": "assistant", "content": step.get("content", "")}
+        if "tools" in step:
+            msg["tool_calls"] = [{"id": f"c{i}", "type": "function",
+                                  "function": {"name": n, "arguments": json.dumps(a)}} for i, (n, a) in enumerate(step["tools"])]
+        return {"choices": [{"message": msg}]}
+    return chat
+
+
+def test_delegate_end_to_end_with_scripted_model(tmp_path):
+    repo = _git_repo(tmp_path / "repo")
+    chat = _scripted_chat([
+        {"tools": [("read_file", {"path": "calc.py"})]},
+        {"tools": [("edit_file", {"path": "calc.py", "old": "a - b", "new": "a + b"}),
+                   ("run_command", {"command": f"{Path(sys.executable).name} -m pytest -q"})]},
+        {"content": "Corretto add: usava la sottrazione. Test verdi."},
+    ])
+    mgr = DelegateManager(chat, log=lambda m: None)
+    # l'interprete dei test potrebbe non chiamarsi 'python': lo si permette esplicitamente
+    allowed = DEFAULT_ALLOWED_COMMANDS + [f"{Path(sys.executable).name} -m pytest"]
+    job = mgr.wait(mgr.submit("Correggi add in calc.py", str(repo), allowed).id, 60)
+    assert job.status == "done", job.error
+    assert "Corretto add" in job.summary and job.turns == 3 and job.tool_calls == 3
+    assert "+    return a + b" in job.diff and job.commit and job.branch.startswith("alveare/delegate-")
+    test_out = next(t for t in job.transcript if t.get("tool") == "run_command")["result"]
+    assert test_out.startswith("[exit 0]") and "1 passed" in test_out
+    # il checkout dell'utente non è toccato, il commit sta solo sul branch di delega
+    assert "a - b" in (repo / "calc.py").read_text()
+    log = subprocess.run(["git", "-C", str(repo), "log", "--oneline", job.branch], capture_output=True, text=True).stdout
+    assert "alveare delegate" in log
+
+
+def test_delegate_rejects_non_git(tmp_path):
+    mgr = DelegateManager(lambda b: {}, log=lambda m: None)
+    with pytest.raises(RuntimeError):
+        mgr.submit("x", str(tmp_path))
+    with pytest.raises(ValueError):
+        mgr.submit("x", str(tmp_path / "manca"))
+
+
+def test_delegate_model_error_marks_failed(tmp_path):
+    repo = _git_repo(tmp_path / "repo")
+
+    def chat(body):
+        raise WorkerError("RAM insufficiente per l'operaio")
+    mgr = DelegateManager(chat, log=lambda m: None)
+    job = mgr.wait(mgr.submit("x", str(repo)).id, 30)
+    assert job.status == "failed" and "RAM insufficiente" in job.error
+
+
+# ----------------------------------------------------------------------------- MCP
+
+def test_mcp_handshake_and_tools_list():
+    p = subprocess.run([sys.executable, str(ROOT / "tools" / "alveare_mcp.py")], text=True, capture_output=True,
+                       input="\n".join(json.dumps(m) for m in [
+                           {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                           {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                           {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                           {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "nope", "arguments": {}}},
+                       ]) + "\n", timeout=30)
+    out = [json.loads(l) for l in p.stdout.splitlines()]
+    assert [o["id"] for o in out] == [1, 2, 3]
+    assert out[0]["result"]["serverInfo"]["name"] == "alveare"
+    assert {t["name"] for t in out[1]["result"]["tools"]} == {"delegate", "delegate_status", "ask_operaio", "operaio_status"}
+    assert out[2]["result"]["isError"] is True

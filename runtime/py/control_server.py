@@ -36,6 +36,27 @@ CONFIG_FILE = ROOT_DIR / ".alveare_config.json"
 
 app = FastAPI(title="Alveare Control & Web UI Backend")
 
+# Operaio locale (llama.cpp su eGPU) + delega: istanziato alla prima richiesta, configurato da "worker" in .alveare_config.json
+from runtime.py.worker_api import WorkerService, create_worker_router, WORKER_MODEL_NAMES
+_worker_service: Optional[WorkerService] = None
+_worker_service_lock = threading.Lock()
+
+
+def get_worker_service() -> WorkerService:
+    global _worker_service
+    with _worker_service_lock:
+        if _worker_service is None:
+            cfg = {}
+            try:
+                cfg = json.loads(CONFIG_FILE.read_text()).get("worker", {}) if CONFIG_FILE.exists() else {}
+            except Exception as e:
+                print(f"[ControlServer] config operaio non leggibile, uso i default: {e}")
+            _worker_service = WorkerService(cfg, log=lambda m: append_log(m))
+        return _worker_service
+
+
+app.include_router(create_worker_router(get_worker_service))
+
 def format_size(size_bytes: int) -> str:
     if size_bytes < 1024:
         return f"{size_bytes} B"
@@ -1105,6 +1126,16 @@ def stop_slot(slot_name: str):
 def stop_inference_server():
     stop_slot("llm")
 
+
+def shutdown_all():
+    """Chiusura del control server: slot LLM + operaio esterno."""
+    stop_inference_server()
+    if _worker_service is not None:
+        try:
+            _worker_service.engine.shutdown()
+        except Exception as e:
+            print(f"[ControlServer] errore arresto operaio: {e}")
+
 class StartRequest(BaseModel):
     model: Optional[str] = None
     host: Optional[str] = "127.0.0.1"
@@ -1446,6 +1477,12 @@ async def start_model_setup(req: ModelSetupRequest):
 # HTTP Unbuffered SSE Proxy for /v1/chat/completions
 @app.post("/v1/chat/completions")
 async def proxy_chat_completions(request: Request):
+    try:
+        _peek = json.loads((await request.body()) or b"{}")
+    except Exception:
+        _peek = {}
+    if isinstance(_peek, dict) and str(_peek.get("model", "")).lower() in WORKER_MODEL_NAMES:
+        return await get_worker_service().chat_completions(_peek)
     if not (state.process and state.process.poll() is None):
         raise HTTPException(status_code=503, detail="Inference server is not running. Start it from the Control Panel.")
 
@@ -2758,7 +2795,7 @@ async def get_logs():
     return {"logs": state.log_buffer}
 
 import atexit
-atexit.register(stop_inference_server)
+atexit.register(shutdown_all)
 
 @app.on_event("startup")
 def on_startup():
@@ -2772,11 +2809,11 @@ def on_startup():
 
 @app.on_event("shutdown")
 def on_shutdown():
-    stop_inference_server()
+    shutdown_all()
 
 def handle_control_signal(sig, frame):
     print(f"\n[ControlServer] Signal {sig} received, stopping inference server and shutting down...")
-    stop_inference_server()
+    shutdown_all()
     sys.exit(0)
 
 signal.signal(signal.SIGINT, handle_control_signal)
