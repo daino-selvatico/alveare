@@ -1,0 +1,252 @@
+"""Catalogo dei modelli e regole di compatibilità modello ↔ engine ↔ dispositivo (docs/ROADMAP_1.0.md §4.1).
+
+È l'UNICO posto in cui vivono le regole tipo "Qwen su NPU solo se ci sono i kernel" o "Kokoro su CPU o CUDA":
+backend, web UI e app Android le leggono da qui tramite `/api/v1/models/{id}/placements`.
+
+Modelli conosciuti:
+* cartelle `quantized_weights_<alias>` (engine di alveare, Whisper, Kokoro, Audio8), con `config.json` se presente;
+* file GGUF per llama.cpp (l'operaio), cercati nelle cartelle configurate (default `~/models/llm`).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional
+
+# --------------------------------------------------------------------------- regole (unica fonte)
+
+# engine -> {tipo di dispositivo: backend richiesto sul dispositivo}
+ENGINES: Dict[str, Dict] = {
+    "alveare": {"task": "text-generation", "label": "Runtime nativo alveare",
+                "devices": {"npu": "alveare-npu", "igpu": "alveare-vulkan", "cpu": "alveare-cpu"}},
+    "whisper": {"task": "speech-to-text", "label": "Whisper",
+                "devices": {"npu": "whisper-npu", "igpu": "vulkan", "cpu": "whisper"}},
+    "kokoro": {"task": "text-to-speech", "label": "Kokoro (PyTorch)",
+               "devices": {"cpu": "kokoro", "cuda": "torch-cuda"}},
+    "audio8": {"task": "text-to-speech", "label": "Audio8",
+               "devices": {"npu": "audio8-npu", "cpu": "audio8"}},
+    "llama.cpp": {"task": "text-generation", "label": "llama.cpp",
+                  "devices": {"cuda": "llama.cpp-cuda", "igpu": "llama.cpp-vulkan"}},
+}
+
+# architettura -> engine
+ARCH_ENGINE = {"gemma4": "alveare", "gemma4-e4b": "alveare", "gemma3": "alveare", "llama": "alveare",
+               "qwen": "alveare", "whisper": "whisper", "kokoro": "kokoro", "audio8": "audio8", "gguf": "llama.cpp"}
+
+# preferenza del dispositivo predefinito per engine (il primo disponibile vince)
+DEFAULT_ORDER = {"alveare": ["npu", "igpu", "cpu"], "whisper": ["npu", "cpu", "igpu"], "kokoro": ["cpu", "cuda"],
+                 "audio8": ["npu", "cpu"], "llama.cpp": ["cuda", "igpu"]}
+
+
+@dataclass
+class Model:
+    id: str
+    name: str
+    task: str
+    arch: str
+    engine: str
+    path: str
+    size_mb: float
+    description: str = ""
+    hf_model_id: Optional[str] = None
+    source: str = "alveare-weights"  # alveare-weights | gguf
+    extra: Dict[str, object] = field(default_factory=dict)
+
+    def as_dict(self) -> Dict:
+        return asdict(self)
+
+
+@dataclass
+class Placement:
+    device: str
+    kind: str
+    possible: bool
+    reasons: List[str] = field(default_factory=list)
+    backend: Optional[str] = None
+    memory_needed_mb: Optional[float] = None
+    memory_free_mb: Optional[float] = None
+    default: bool = False
+
+    def as_dict(self) -> Dict:
+        return asdict(self)
+
+
+# --------------------------------------------------------------------------- scoperta
+
+_ARCH_FROM_NAME = [("whisper", "whisper"), ("kokoro", "kokoro"), ("audio8", "audio8"), ("gemma4-e4b", "gemma4-e4b"),
+                   ("e4b", "gemma4-e4b"), ("gemma4", "gemma4"), ("gemma3", "gemma3"), ("llama", "llama"), ("qwen", "qwen")]
+_TASK_OF_ENGINE = {e: v["task"] for e, v in ENGINES.items()}
+
+
+def _arch_for(alias: str, cfg: Dict) -> str:
+    a = (cfg.get("model_type") or cfg.get("architecture") or "").lower()
+    if a in ARCH_ENGINE:
+        return a
+    for key, arch in _ARCH_FROM_NAME:
+        if key in alias.lower() or key in a:
+            return arch
+    return a or "unknown"
+
+
+class Catalog:
+    def __init__(self, root: Path, gguf_dirs: Iterable[Path] = (), supported: Optional[List[Dict]] = None,
+                 size_ttl_s: float = 300.0):
+        self.root = Path(root)
+        self.gguf_dirs = [Path(p).expanduser() for p in gguf_dirs]
+        self.supported = supported or []
+        self.size_ttl_s = size_ttl_s
+        self._sizes: Dict[str, tuple] = {}  # path -> (t, mtime, mb)
+
+    def _dir_size_mb(self, d: Path) -> float:
+        key, now = str(d), time.monotonic()
+        mtime = d.stat().st_mtime
+        hit = self._sizes.get(key)
+        if hit and hit[1] == mtime and now - hit[0] < self.size_ttl_s:
+            return hit[2]
+        total = sum(p.stat().st_size for p in d.rglob("*") if p.is_file() and not p.is_symlink())
+        mb = round(total / 2**20, 1)
+        self._sizes[key] = (now, mtime, mb)
+        return mb
+
+    def _hf_cache_size_mb(self, hf_id: Optional[str]) -> float:
+        """I modelli Whisper/Kokoro/Audio8 tengono i pesi nella cache Hugging Face, non nella cartella."""
+        if not hf_id or "/" not in hf_id:
+            return 0.0
+        hub = Path(os.environ.get("HF_HUB_CACHE") or Path(os.environ.get("HF_HOME", Path.home() / ".cache/huggingface")) / "hub")
+        d = hub / ("models--" + hf_id.replace("/", "--")) / "blobs"
+        return self._dir_size_mb(d) if d.is_dir() else 0.0
+
+    def models(self) -> List[Model]:
+        out: List[Model] = []
+        seen = set()
+        for d in sorted(self.root.glob("quantized_weights_*")):
+            if not d.is_dir():
+                continue
+            real = d.resolve()
+            if real in seen:
+                continue
+            seen.add(real)
+            alias = d.name[len("quantized_weights_"):]
+            cfg = {}
+            if (real / "config.json").exists():
+                try:
+                    cfg = json.loads((real / "config.json").read_text())
+                except (OSError, ValueError):
+                    cfg = {}
+            arch = _arch_for(alias, cfg)
+            if arch == "gemma3":  # modello di sviluppo, nascosto come prima
+                continue
+            engine = ARCH_ENGINE.get(arch)
+            if engine is None:
+                continue
+            size = self._dir_size_mb(real)
+            if size < 1:
+                size = self._hf_cache_size_mb(cfg.get("hf_model_id"))
+            out.append(Model(id=alias, name=cfg.get("name") or alias, task=cfg.get("task") or _TASK_OF_ENGINE[engine],
+                             arch=arch, engine=engine, path=str(real), size_mb=size,
+                             description=cfg.get("description", ""), hf_model_id=cfg.get("hf_model_id")))
+        for gdir in self.gguf_dirs:
+            for f in sorted(gdir.glob("*.gguf")) if gdir.is_dir() else []:
+                if f.name.startswith(("mmproj", "mtp-")):
+                    continue
+                mid = re.sub(r"[^a-z0-9.\-]+", "-", f.stem.lower()).strip("-")
+                out.append(Model(id=mid, name=f.stem, task="text-generation", arch="gguf", engine="llama.cpp",
+                                 path=str(f), size_mb=round(f.stat().st_size / 2**20, 1), source="gguf",
+                                 description="GGUF per llama.cpp (operaio)"))
+        return out
+
+    def get(self, model_id: str) -> Optional[Model]:
+        return next((m for m in self.models() if m.id == model_id), None)
+
+    def installable(self) -> List[Dict]:
+        rows = []
+        installed = {m.id for m in self.models()}
+        for s in self.supported:
+            engine = ARCH_ENGINE.get(s.get("arch", ""))
+            rows.append({**s, "engine": engine, "task": _TASK_OF_ENGINE.get(engine),
+                         "device_kinds": list(ENGINES[engine]["devices"]) if engine else [],
+                         "installed": s.get("id") in installed})
+        return rows
+
+    # ----------------------------------------------------------------------- compatibilità
+    def npu_manifest(self, model: Model) -> Optional[Path]:
+        """Stessa ricerca della CLI (`alveare serve`)."""
+        cands = [self.root / "kernels" / "build" / model.id / "manifest.json",
+                 self.root / "kernels" / f"build_{model.id}" / "manifest.json",
+                 Path(model.path) / "manifest.json"]
+        if model.arch != model.id:
+            cands.append(self.root / "kernels" / "build" / model.arch / "manifest.json")
+        return next((c for c in cands if c.exists()), None)
+
+    def _requirements(self, model: Model, kind: str) -> List[str]:
+        """Motivi per cui il modello NON può girare su quel tipo di dispositivo (lista vuota = ok)."""
+        missing = []
+        if model.engine == "alveare":
+            if not (self.root / "runtime" / "cpp" / "build" / "alveare_runtime").exists():
+                missing.append("runtime nativo non compilato (runtime/cpp/build/alveare_runtime)")
+            if kind == "npu" and self.npu_manifest(model) is None:
+                missing.append(f"nessun kernel NPU compilato per '{model.id}' (./alveare build-kernels {model.id})")
+            if kind == "igpu" and not list((self.root / "kernels" / "gpu").glob("*.spv")):
+                missing.append("shader Vulkan non compilati (tools/build_gpu_shaders.py)")
+        if model.engine == "whisper" and kind == "npu" and self.npu_manifest(model) is None:
+            missing.append(f"nessun kernel NPU per '{model.id}'")
+        return missing
+
+    def _memory_needed_mb(self, model: Model, kind: str) -> float:
+        # pesi + margine per KV cache/buffer; per i modelli piccoli un minimo fisso
+        return round(max(model.size_mb * 1.15 + 512, 1024 if model.task != "text-generation" else 1536))
+
+    def placements(self, model: Model, devices: List[Dict]) -> List[Placement]:
+        allowed = ENGINES[model.engine]["devices"]
+        out: List[Placement] = []
+        for dev in devices:
+            kind = dev["kind"]
+            free = dev.get("memory_free_mb")
+            if free is None and dev.get("memory_kind") == "system":  # la NPU usa la RAM di sistema
+                free = next((d.get("memory_free_mb") for d in devices if d["kind"] == "cpu"), None)
+            p = Placement(device=dev["id"], kind=kind, possible=False, backend=allowed.get(kind), memory_free_mb=free)
+            if kind not in allowed:
+                p.reasons.append(f"{ENGINES[model.engine]['label']} non gira su {kind}")
+                out.append(p)
+                continue
+            if dev.get("status") not in ("ok", "driver_error") or (dev.get("status") == "driver_error" and kind != "cuda"):
+                p.reasons.append(f"dispositivo non utilizzabile: {dev.get('status_detail') or dev.get('status')}")
+            elif dev.get("status") == "driver_error":
+                p.reasons.append(f"avviso: {dev.get('status_detail')}")
+            p.reasons += self._requirements(model, kind)
+            need = self._memory_needed_mb(model, kind)
+            if model.engine == "llama.cpp" and kind == "cuda":
+                # i pesi in eccesso rispetto alla VRAM vanno in RAM (esperti MoE su CPU): conta la RAM di sistema
+                vram = dev.get("memory_total_mb") or 0
+                need = round(max(model.size_mb - vram * 0.9, 0) + 2048)
+                cpu = next((d for d in devices if d["kind"] == "cpu"), {})
+                p.memory_free_mb = cpu.get("memory_free_mb")
+            p.memory_needed_mb = need
+            if p.memory_free_mb is not None and need > p.memory_free_mb:
+                p.reasons.append(f"memoria insufficiente: servono ~{need / 1024:.1f} GB, liberi {p.memory_free_mb / 1024:.1f} GB")
+            blocking = [r for r in p.reasons if not r.startswith("avviso:")]
+            p.possible = not blocking
+            out.append(p)
+        for kind in DEFAULT_ORDER[model.engine]:
+            first = next((p for p in out if p.kind == kind and p.possible), None)
+            if first:
+                first.default = True
+                break
+        return out
+
+
+# --------------------------------------------------------------------------- compatibilità coi nomi vecchi
+
+LEGACY_TO_KIND = {"npu": "npu", "cpu": "cpu", "vulkan": "igpu"}
+
+
+def legacy_device_kind(engine: str, legacy: str) -> Optional[str]:
+    """Il vecchio "gpu" significava cose diverse per engine: Vulkan per alveare/whisper, CUDA per Kokoro."""
+    legacy = (legacy or "").lower()
+    if legacy == "gpu":
+        return {"kokoro": "cuda", "llama.cpp": "cuda"}.get(engine, "igpu")
+    return LEGACY_TO_KIND.get(legacy, legacy or None)
