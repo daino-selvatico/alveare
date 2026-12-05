@@ -57,7 +57,7 @@ def get_worker_service() -> WorkerService:
         return _worker_service
 
 
-app.include_router(create_worker_router(get_worker_service))
+app.include_router(create_worker_router(lambda: get_worker_service()))
 
 def format_size(size_bytes: int) -> str:
     if size_bytes < 1024:
@@ -190,9 +190,11 @@ def get_auth_mode() -> str:
 
 
 # --- API v1 in sola lettura: dispositivi e catalogo (fase 1a) ----------------------------------------
-from runtime.py.api_v1 import create_v1_router
+from runtime.py.api_v1 import create_state_router, create_v1_router
 from runtime.py.catalog import Catalog
 from runtime.py.slots import SlotManager
+from runtime.py.jobs import Job, JobRegistry
+from runtime.py.events import EventHub
 from runtime.py.worker_engine import WorkerConfig
 from runtime.py.devices import default_probe
 
@@ -217,6 +219,24 @@ def get_catalog() -> Catalog:
     return _catalog
 
 
+job_registry = JobRegistry()
+
+
+def _delegation_jobs() -> List[Job]:
+    """Le deleghe vivono nel DelegateManager: qui solo la vista (privata, come /api/delegate*)."""
+    if _worker_service is None:
+        return []
+    out = []
+    for dj in list(_worker_service.delegates.jobs.values()):
+        out.append(Job(id=f"delegation-{dj.id}", kind="delegation", target=dj.repo, title=dj.task[:120],
+                       status=dj.status, step=f"turno {dj.turns}, {dj.tool_calls} strumenti" if dj.turns else "",
+                       error=dj.error, created=dj.created, finished=dj.finished, private=True,
+                       detail={"delegation_id": dj.id, "branch": dj.branch, "commit": dj.commit}))
+    return out
+
+
+job_registry.add_provider(_delegation_jobs)
+
 _slot_manager: Optional[SlotManager] = None
 
 
@@ -237,8 +257,17 @@ def get_slot_manager() -> SlotManager:
             catalog_getter=get_catalog,
             devices_getter=lambda: [d.as_dict() for d in default_probe().snapshot()],
             log=lambda m: append_log(m),
+            jobs=job_registry,
         )
     return _slot_manager
+
+
+event_hub = EventHub(
+    devices=lambda: [d.as_dict() for d in default_probe().snapshot()],
+    slots=lambda: [v.as_dict() for v in get_slot_manager().list()],
+    jobs=lambda: [j.as_dict() for j in job_registry.list()],
+    run_sync=run_in_threadpool,
+)
 
 
 def with_slot_lock(slot_id: str, fn, *args, **kwargs):
@@ -261,7 +290,8 @@ class with_all_locks:
             lk.release()
 
 
-app.include_router(create_v1_router(default_probe, get_catalog, lambda: get_slot_manager()))
+app.include_router(create_v1_router(default_probe, get_catalog, lambda: get_slot_manager(), lambda: job_registry))
+app.include_router(create_state_router(lambda: event_hub))
 app.include_router(create_auth_router(get_token_store, lambda: RUNTIME_INFO["cert_file"],
                                       lambda: RUNTIME_INFO["port"], lambda: RUNTIME_INFO["scheme"]))
 # Ordine: l'ultimo middleware aggiunto è il più esterno. CORS fuori, così le risposte di errore
@@ -436,6 +466,7 @@ class SetupState:
         self.logs: List[Dict[str, Any]] = []
         self.error: str = ""
         self.active_alias: str = ""
+        self.job_id: str = ""
 
 class HardwareTelemetryTracker:
     def __init__(self):
@@ -559,6 +590,10 @@ def append_log(msg: str):
     state.log_buffer.append(line)
     if len(state.log_buffer) > state.max_logs:
         state.log_buffer.pop(0)
+    try:
+        event_hub.log(line)
+    except Exception:
+        pass
 
 def discover_models() -> List[Dict[str, Any]]:
     models = []
@@ -1520,8 +1555,8 @@ def run_setup_task(req: ModelSetupRequest):
     finally:
         setup_state.is_running = False
 
-@app.post("/api/models/setup")
-async def start_model_setup(req: ModelSetupRequest):
+def validate_setup_request(req: ModelSetupRequest) -> None:
+    """Controlli comuni a /api/models/setup e POST /api/v1/models (HTTPException se la richiesta non va)."""
     if setup_state.is_running:
         raise HTTPException(status_code=400, detail="Un'operazione di setup modello è già in corso.")
     
@@ -1562,11 +1597,41 @@ async def start_model_setup(req: ModelSetupRequest):
         if not req.url_or_repo and not any(m["id"] == alias or m["arch"] == req.arch for m in SUPPORTED_MODELS):
             raise HTTPException(status_code=400, detail="Specificare un repository HuggingFace/URL GGUF o selezionare un modello supportato predefinito.")
 
-    import threading
-    t = threading.Thread(target=run_setup_task, args=(req,), daemon=True)
-    t.start()
+    return
 
-    return {"status": "ok", "message": f"Setup started for model {req.alias}"}
+
+def start_setup_job(req: ModelSetupRequest) -> Job:
+    """Installazione come job: id stabile, progresso letto da setup_state finché è il suo turno."""
+    job = job_registry.create("model.install", req.alias, f"Installo {req.alias} ({req.arch})", status="running",
+                              progress=0.0, detail={"arch": req.arch, "source_type": req.source_type})
+
+    def refresh(j: Job) -> None:
+        if setup_state.job_id == j.id and setup_state.is_running:
+            j.progress, j.step = setup_state.progress, setup_state.step
+
+    job.refresh = refresh
+
+    def run():
+        setup_state.job_id = job.id
+        try:
+            run_setup_task(req)
+        except Exception as e:
+            setup_state.error = setup_state.error or str(e)
+        finally:
+            if setup_state.error:
+                job.finish("failed", setup_state.error)
+            else:
+                job.finish("done", step="installato")
+
+    threading.Thread(target=run, daemon=True).start()
+    return job
+
+
+@app.post("/api/models/setup")
+async def start_model_setup(req: ModelSetupRequest):
+    validate_setup_request(req)
+    job = start_setup_job(req)
+    return {"status": "ok", "message": f"Setup started for model {req.alias}", "job": job.id}
 
 # HTTP Unbuffered SSE Proxy for /v1/chat/completions
 @app.post("/v1/chat/completions")
@@ -2794,13 +2859,14 @@ class KernelBuildJob:
         self.returncode: Optional[int] = None
         self.started: float = 0.0
         self.finished: float = 0.0
+        self.job_id: str = ""
 
     def running(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
     def as_dict(self) -> Dict[str, Any]:
         return {"status": self.status, "model": self.model, "device": self.device, "returncode": self.returncode,
-                "started": self.started, "finished": self.finished}
+                "started": self.started, "finished": self.finished, "job": self.job_id or None}
 
 
 kernel_build = KernelBuildJob()
@@ -2836,14 +2902,30 @@ async def control_build_kernels(req: BuildKernelsRequest):
     kernel_build.status, kernel_build.returncode = "running", None
     kernel_build.started, kernel_build.finished = time.time(), 0.0
 
+    def cancel(_j: Job) -> None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    job = job_registry.create("kernels.build", model, f"Compilo i kernel {device} per {model}", status="running",
+                              cancellable=True, detail={"device": device})
+    job.cancel = cancel
+    kernel_build.job_id = job.id
+
     def log_reader():
         for line in iter(proc.stdout.readline, ''):
             if line:
                 append_log(line.strip())
+                job.step = line.strip()[:200]
         rc = proc.wait()
         kernel_build.returncode, kernel_build.finished = rc, time.time()
         kernel_build.status = "done" if rc == 0 else "failed"
         append_log(f"Kernel compilation {'completed' if rc == 0 else f'FAILED (exit {rc})'}.")
+        if rc == 0:
+            job.finish("done", step="kernel compilati")
+        else:
+            job.finish("failed", f"build terminata con codice {rc}")
 
     threading.Thread(target=log_reader, daemon=True).start()
     return {"status": "ok", "message": f"Building kernels for model {model}", "build": kernel_build.as_dict()}
@@ -2911,6 +2993,29 @@ def on_startup():
         stt_device = os.getenv("ALVEARE_STT_DEVICE", (stt_slot.device if stt_slot and stt_slot.device else "cpu"))
         print(f"[ControlServer] Preloading Whisper STT slot ({stt_model}) on {stt_device}...")
         start_stt_slot(model=stt_model, device=stt_device)
+
+@app.on_event("startup")
+async def start_event_hub():
+    event_hub.start()
+
+
+@app.post("/api/v1/models", status_code=202, tags=["v1"])
+async def v1_install_model(req: ModelSetupRequest):
+    """Installa un modello: risponde subito con il job da seguire (GET /api/v1/jobs/{id} o /ws/state)."""
+    if setup_state.is_running:
+        raise HTTPException(status_code=409, detail="un'installazione è già in corso")
+    validate_setup_request(req)
+    return {"job": start_setup_job(req).as_dict()}
+
+
+@app.delete("/api/v1/models/{model_id}", tags=["v1"])
+async def v1_delete_model(model_id: str):
+    busy = [v for v in await run_in_threadpool(get_slot_manager().list)
+            if v.model == model_id and v.status in ("starting", "running")]
+    if busy:
+        raise HTTPException(status_code=409, detail=f"'{model_id}' è caricato nello slot '{busy[0].id}': scaricalo prima")
+    return await delete_model(model_id)
+
 
 @app.on_event("shutdown")
 def on_shutdown():

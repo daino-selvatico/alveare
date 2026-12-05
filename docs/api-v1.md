@@ -83,7 +83,9 @@ quando è inattivo) cambiano gli stessi slot che si leggono qui.
 Corpo: `{"model": "<id>", "device": "<id v1>"}`; `device` è facoltativo (si usa quello consigliato dal
 catalogo). Il modello si può indicare anche con l'id Hugging Face.
 
-- `202`: caricamento avviato, lo slot è in `starting`; si segue con `GET /api/v1/slots/{id}`.
+- `202`: caricamento avviato. Risposta `{"slot": ..., "job": ...}`: lo slot è in `starting` e il job
+  (`slot.load`) si segue con `GET /api/v1/jobs/{id}` o su `/ws/state`. Lo slot riporta in `job` l'id del
+  caricamento in corso.
 - `404`: slot, modello o dispositivo sconosciuto.
 - `409`: non si può, con i motivi in `reasons`. Casi: modello dell'engine sbagliato per lo slot; dispositivo non
   compatibile, senza kernel o senza memoria (la memoria del modello che esce dallo slot viene contata come
@@ -99,6 +101,31 @@ l'`operaio` è riservato agli admin (come `/api/worker/start|stop`).
 L'operaio usa profili tarati su un GGUF preciso (`worker.model_path` e `worker.profiles` in
 `.alveare_config.json`): gli altri GGUF vengono rifiutati. llama.cpp sull'iGPU richiede un llama-server Vulkan
 indicato in `catalog.llama_binaries.igpu`; quello per CUDA è di default il binario dell'operaio.
+
+## Job: `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`, `DELETE /api/v1/jobs/{id}`
+
+Le operazioni lunghe in un solo elenco, con id stabili e una cronologia degli ultimi 50 conclusi:
+
+| kind | cosa | annullabile |
+|---|---|---|
+| `slot.load` | caricamento di uno slot (annullare = scaricarlo) | sì, tranne l'operaio |
+| `model.install` | installazione di un modello | no |
+| `kernels.build` | compilazione dei kernel | sì (termina la build) |
+| `delegation` | lavoro delegato all'operaio (visibile solo agli admin) | no |
+
+Campi: `id`, `kind`, `target`, `title`, `status` (`queued` | `running` | `done` | `failed` | `cancelled` |
+`superseded`), `active`, `progress` (0-100 o `null` se non misurabile), `step`, `error`, `created`, `finished`,
+`cancellable`, `private`, `detail`. `DELETE` annulla (admin): `409` se il job è concluso o non annullabile.
+
+## Installare ed eliminare: `POST /api/v1/models`, `DELETE /api/v1/models/{id}`
+
+`POST` (admin) accetta lo stesso corpo di `/api/models/setup` (`alias`, `arch`, `source_type`, `url_or_repo`, ...)
+e risponde `202` con `{"job": ...}`; `409` se un'installazione è già in corso. `DELETE` (admin) rifiuta con `409`
+un modello caricato in uno slot.
+
+## Stato in tempo reale: `WS /ws/state`
+
+Snapshot iniziale e poi eventi: vedi `docs/protocols/state.md`.
 
 ## Altro
 - `GET /api/v1/catalog`: modelli installabili, con `engine`, `task`, `device_kinds` e `installed`.

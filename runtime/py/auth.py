@@ -47,6 +47,9 @@ ADMIN_RULES: List[Tuple[str, re.Pattern]] = [(m, re.compile(p)) for m, p in [
     ("*", r"^/api/delegate(/.*)?$"),
     ("POST", r"^/api/worker/(start|stop)$"),
     ("POST", r"^/api/v1/slots/operaio/(load|unload)$"),  # come /api/worker/start|stop
+    ("POST", r"^/api/v1/models$"),  # installa, come /api/models/setup
+    ("DELETE", r"^/api/v1/models/.+"),
+    ("DELETE", r"^/api/v1/jobs/.+"),  # annullare build e installazioni
     ("*", r"^/api/v1/tokens(/.*)?$"),
     ("POST", r"^/api/v1/pairing$"),
 ]]
