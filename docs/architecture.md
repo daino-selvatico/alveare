@@ -10,7 +10,7 @@ Alveare is divided into four distinct components operating across AMD Ryzen AI h
 
 ```
     ┌─────────────────────────────────────────────────────────────────────────────┐
-    │  React Web UI Dashboard  (http://127.0.0.1:8000)                             │
+    │  React Web UI Dashboard  (http://127.0.0.1:8080)                             │
     │  - Real-time telemetry, multi-device slot controls, live terminal logs      │
     │  - Full-Duplex Live Voice-to-Voice Studio with context window controls      │
     │  - 1-Click model setup modal ("Aggiungi Modello") & model deletion manager  │
@@ -57,7 +57,7 @@ Alveare is divided into four distinct components operating across AMD Ryzen AI h
    - Provides native tokenization using embedded model `tokenizer.json` files.
 
 2. **Python Control Server (`runtime/py/control_server.py`)**:
-   - Serves the compiled React Web UI static assets at port 8000.
+   - Serves the compiled React Web UI static assets at port 8080 (8443 with SSL).
    - Exposes REST API endpoints (`/api/models/setup`, `/api/models/setup/status`, `/api/models/{id}`).
    - Manages background quantization sub-processes, downloads, and model directory packages.
 

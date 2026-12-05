@@ -3,6 +3,19 @@
 All notable changes to Alveare are documented here. This project targets the
 AMD Ryzen AI (XDNA2) NPU on Linux.
 
+## [1.0.0] — in sviluppo
+
+### Reset della numerazione
+Le release `v2.x` e le prerelease `v3.0.0-alpha.*` restano nella storia, ma per maturità il progetto era di fatto
+a una 0.x. Da qui la numerazione riparte da **1.0.0**, che sarà la prima versione considerata stabile: API `/api/v1`,
+una sola interfaccia web (anche dentro l'app Android), sicurezza di base. Il piano è in `docs/ROADMAP_1.0.md`.
+Le prerelease si chiameranno `v1.0.0-alpha.N`, poi `-beta.N`. La versione ha un'unica fonte, il file `VERSION`.
+
+### Già incluso nel ramo 1.0
+- Operaio locale (llama.cpp CUDA su eGPU) e delega di lavori via MCP (`docs/worker.md`).
+- Kernel NPU gemv/FFN v4 (blocchi Q4 da 18 byte, contesto hardware condiviso): E4B da 3 a ~8 tok/s,
+  12B da 1,4 a 4,6 tok/s.
+
 ## [2.1.0] — 2026-08-27
 
 ### Highlights

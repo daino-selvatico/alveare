@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Alveare 3.0 Live Voice-to-Voice Terminal Client.
+Alveare Live Voice-to-Voice Terminal Client.
 
 Connects to the Alveare Control Server WebSocket (/ws/live),
 captures microphone input via native Linux audio (`arecord`),

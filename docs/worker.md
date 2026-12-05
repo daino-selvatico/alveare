@@ -48,6 +48,8 @@ più piccolo che contiene la richiesta (il cambio costa il caricamento del model
 
 ## Delega
 
+Riservata agli **admin**: da questo PC sempre, dalla LAN solo con un token admin (vedi `docs/security.md`).
+
 `POST /api/delegate` `{task, repo, allowed_commands?, max_turns?, wait_s?}`, oppure lo strumento MCP `delegate`:
 
 1. crea il worktree `../.alveare-delegate-<repo>/<id>` sul branch `alveare/delegate-<id>` dal HEAD del repo

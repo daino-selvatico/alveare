@@ -46,17 +46,6 @@ export default function App() {
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
 
-  const _isSttActive = Boolean(
-    status?.is_running &&
-    (
-      status?.model?.includes('whisper') ||
-      status?.model?.includes('audio8') ||
-      status?.model?.includes('kokoro') ||
-      status?.model?.includes('cocore') ||
-      models.find(m => m.id === status?.model)?.task === 'speech-to-text' ||
-      models.find(m => m.id === status?.model)?.task === 'text-to-speech'
-    )
-  );
   const [loading, setLoading] = useState(true);
   const [connectionError, setConnectionError] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);

@@ -1,6 +1,6 @@
 # Alveare 1.0: piano di rifacimento
 
-> Stato: **proposta**, da concordare. Scritto il 2026-12-04 a partire da tre inventari del codice (backend,
+> Stato: **approvato** il 2026-12-05 (decisioni nella sezione 9). Scritto il 2026-12-04 a partire da tre inventari del codice (backend,
 > web UI, app Android) su `rc-3.0` @ `4b276ff`. I riferimenti `file:riga` valgono per quel commit.
 
 ## 0. In una frase
@@ -169,6 +169,7 @@ Taglie relative: **S** = qualche giorno, **M** = una-due settimane, **L** = più
 agenti. Ogni fase si chiude con test verdi, documentazione aggiornata e un tag `v1.0.0-alpha.N`.
 
 ### Fase 0: Sicurezza e igiene (S)
+> **Stato (2026-12-05)**: fatta nella PR `v1/fase0`: token, abbinamento, ruoli, modalità admin-only/strict, CORS, SAN, bug 1–4 e 7 con test, pulizia, porte nei documenti. Restano per le fasi successive: abbinamento via QR nella UI (fase 3) e in Android con pinning (fase 4), e il passaggio a `strict` come default (1.0).
 - Token, abbinamento minimo (anche senza QR all'inizio), ruoli admin e lettura; CORS ristretto; SAN dinamico.
 - Correzione dei bug 1–4 e 7 della sezione 3.2, ognuno con test di regressione.
 - Rimozione del codice morto (`App.css`, `_isSttActive`, template Vite); README e documentazione allineati
@@ -246,10 +247,11 @@ agenti. Ogni fase si chiude con test verdi, documentazione aggiornata e un tag `
 - Riscrittura dei kernel CUDA in alveare (l'operaio resta llama.cpp).
 - iOS.
 
-## 9. Decisioni aperte
-1. **Branch di sviluppo**: `main` nuovo da `rc-3.0` con PR per fase, oppure si continua su `rc-3.0`?
-2. **TypeScript** nella nuova UI. Consigliato: sì, con i tipi generati dall'API.
-3. **Libreria UI**: CSS proprio sui token esistenti (consigliato, niente dipendenze pesanti) oppure una libreria
-   di componenti.
-4. **Chat nell'app Android**: tutta in WebView (consigliato) oppure si tiene la chat nativa del satellite?
-5. **Accesso fuori casa**: serve già per la 1.0 (VPN/Tailscale documentato) oppure dopo?
+## 9. Decisioni (prese il 2026-12-05)
+1. **Branch**: `main` è l'unica linea. Ogni fase o pezzo di fase arriva con una PR verso `main`; gli altri branch
+   sono stati cancellati, tutti già integrati.
+2. **TypeScript** nella nuova UI, con i tipi generati dall'API.
+3. **CSS nostro** sui token esistenti, senza librerie di componenti.
+4. **Android con WebView** per la prima versione. Requisito esplicito: deve essere veloce, bella e funzionare bene.
+   Se la WebView si rivela un limite, si rivaluta dopo la 1.0.
+5. **Niente accesso da fuori casa** nella 1.0: chi vuole usa la propria VPN.

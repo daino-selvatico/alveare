@@ -124,7 +124,7 @@ Send raw 16-bit mono 16000Hz PCM audio directly as binary frames.
 
 ### Via Web UI
 1. Launch Alveare dashboard: `./alveare start`.
-2. Open `http://127.0.0.1:8000` in Chrome, Firefox, or Edge.
+2. Open `http://127.0.0.1:8080` (or `https://127.0.0.1:8443`) in Chrome, Firefox, or Edge.
 3. Click the **"Live Studio"** tab in the top navigation bar.
 4. Click **"Start Live Session"** and grant microphone access.
 5. Speak naturally; observe the audio waveform visualizer, hardware routing cards, and latency metrics.
