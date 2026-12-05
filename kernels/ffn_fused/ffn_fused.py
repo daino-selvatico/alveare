@@ -4,6 +4,17 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 import aie.iron as iron
+import os
+
+
+def _src(name):
+    """Kernel source for `name`: the `<name>_v4.cc` core loop if present, unless
+    ALVEARE_FFN_SRC=legacy selects the original sources (A/B benchmarking)."""
+    d = Path(__file__).parent
+    v4 = d / f"{name}_v4.cc"
+    if os.environ.get("ALVEARE_FFN_SRC", "v4") != "legacy" and v4.exists():
+        return str(v4)
+    return str(d / f"{name}.cc")
 from aie.iron import (
     CompileTime,
     ExternalFunction,
@@ -76,14 +87,17 @@ def ffn_fused_npu(
     H_out = H // N_PASSES
     down_tiles_per_pass = H_out // m_H  # down output-row tiles handled per pass
 
-    # Both gate/up tile and down tile are of size (m_I * (k_tile // 32) * 20) bytes.
-    tile_size = m_I * (k_tile // 32) * 20
+    # Both gate/up tile and down tile are of size (m_I * (k_tile // 32) * qblk) bytes.
+    # qblk = bytes per 32-weight Q4 block on the device: 20 (padded) or 18
+    # (ALVEARE_FFN_QBLK=18, v4 kernels only; the host drops the 2 pad bytes).
+    qblk = int(os.environ.get("ALVEARE_FFN_QBLK", "20"))
+    tile_size = m_I * (k_tile // 32) * qblk
     w_ty = np.ndarray[(tile_size,), np.dtype[np.uint8]]
     x_ty = np.ndarray[(H,), np.dtype[bfloat16]]
     y_ty = np.ndarray[(m_H,), np.dtype[bfloat16]]
 
     kernel_flags = [f"-DDIM_M={m_I}", f"-DDIM_K={k_tile}", f"-DDIM_H={H}",
-                    f"-DDIM_HOUT={H_out}", f"-DDIM_IC={I_div_n_cores}", "-O3"]
+                    f"-DDIM_HOUT={H_out}", f"-DDIM_IC={I_div_n_cores}", f"-DQBLK={qblk}", "-O3"]
     if activation == "silu":
         kernel_flags.append("-DACTIVATION_SILU")
 
@@ -106,7 +120,7 @@ def ffn_fused_npu(
 
     compute_gate_up_kernel = ExternalFunction(
         "ffn_compute_gate_up",
-        source_file=str(Path(__file__).parent / "ffn_compute_gate_up.cc"),
+        source_file=_src("ffn_compute_gate_up"),
         arg_types=[w_ty, w_ty, x_ty, np.int32],
         compile_flags=kernel_flags,
         include_dirs=[cxx_header_path()],
@@ -114,7 +128,7 @@ def ffn_fused_npu(
 
     compute_activation_kernel = ExternalFunction(
         "ffn_compute_activation",
-        source_file=str(Path(__file__).parent / "ffn_compute_activation.cc"),
+        source_file=_src("ffn_compute_activation"),
         arg_types=[np.int32],  # ic_offset into act_all
         compile_flags=kernel_flags,
         include_dirs=[cxx_header_path()],
@@ -122,7 +136,7 @@ def ffn_fused_npu(
 
     accumulate_down_kernel = ExternalFunction(
         "ffn_accumulate_down",
-        source_file=str(Path(__file__).parent / "ffn_accumulate_down.cc"),
+        source_file=_src("ffn_accumulate_down"),
         arg_types=[w_ty, np.int32, np.int32],  # w_down, h_offset, ic_offset
         compile_flags=kernel_flags,
         include_dirs=[cxx_header_path()],
@@ -484,6 +498,9 @@ def _run_and_verify(opts):
     )
     
     # Create NPU tensors
+    if int(os.environ.get("ALVEARE_FFN_QBLK", "20")) == 18:
+        # every packed tile is a run of whole 20-byte blocks: drop each block's pad
+        w_fused_combined = w_fused_combined.reshape(-1, 20)[:, :18].copy()
     w_fused_t = iron.tensor(w_fused_combined.reshape(-1), dtype=np.uint8, device="npu")
     x_t = iron.tensor(x_np.astype(bfloat16), dtype=bfloat16, device="npu")
     
@@ -564,6 +581,13 @@ def _run_and_verify(opts):
     y_partial_np = y_partial_t.numpy().reshape(n_cores, opts.hidden_size)
     actual = np.sum(y_partial_np, axis=0).astype(bfloat16)
     
+    a32 = actual.astype(np.float32); e32 = expected.astype(np.float32)
+    rel = np.sqrt(((a32 - e32) ** 2).mean()) / max(1e-9, np.sqrt((e32 ** 2).mean()))
+    print(f"CHECK rel_rms_err_vs_ref={rel:.5f} max_abs={np.abs(a32-e32).max():.3f} ref_rms={np.sqrt((e32**2).mean()):.3f}")
+    if os.environ.get("ALVEARE_FFN_DUMP"):
+        np.save(os.environ["ALVEARE_FFN_DUMP"], a32)
+    if bench:
+        print("BENCH", bench)
     rtol = 0.08
     atol = 1500.0
     close = np.allclose(actual, expected, rtol=rtol, atol=atol)

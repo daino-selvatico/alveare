@@ -19,6 +19,10 @@ extern "C" {
 #ifndef DIM_B
 #define DIM_B 16
 #endif
+// Bytes per 32-weight Q4 block: 20 (legacy, padded) or 18 (no pad; scale at 16).
+#ifndef QBLK
+#define QBLK 20
+#endif
 
 // mmul tile: C[r,t] += A[r,s] @ B[s,t]
 static constexpr int R = 4;
@@ -49,20 +53,20 @@ void gemm_q(
     for (int mi = 0; mi < DIM_M / T; ++mi) {
         // Dequantize this tile's T weight rows to bf16 (natural [t][k]).
         for (int t = 0; t < T; ++t) {
-            const uint8_t *row_ptr = &w_combined[(mi * T + t) * (DIM_K / 32) * 20];
+            const uint8_t *row_ptr = &w_combined[(mi * T + t) * (DIM_K / 32) * QBLK];
             for (int b = 0; b < DIM_K / 32; ++b) {
-                const uint8_t *blk = &row_ptr[b * 20];
-                bfloat16 scale = *(const bfloat16 *)&blk[16];
-                aie::vector<int8_t, 16> pk = aie::load_unaligned_v<16>((const int8_t *)&blk[0]);
-                aie::vector<int16_t, 16> up = pk.unpack();
-                aie::vector<int16_t, 16> q0 = (up << 12) >> 12;   // low nibble  -> even
-                aie::vector<int16_t, 16> q1 = (up << 8) >> 12;    // high nibble -> odd
-                // Interleave the integer nibbles FIRST (2i=q0[i], 2i+1=q1[i]), then do
-                // ONE 32-wide to_float and ONE 32-wide scale multiply (was 2 of each).
-                auto zipped = aie::interleave_zip(q0, q1, 1);
-                aie::vector<int16_t, 32> qi = aie::concat(zipped.first, zipped.second);
-                aie::vector<bfloat16, 32> sv = aie::broadcast<bfloat16, 32>(scale);
-                aie::vector<bfloat16, 32> w01 = aie::mul(aie::to_float<bfloat16>(qi), sv).to_vector<bfloat16>();
+                const uint8_t *blk = &row_ptr[b * QBLK];
+                // v4 dequant: one 32-byte unaligned load covers nibbles (0..15) and
+                // the bf16 scale (16..17); native int4 unpack gives the natural
+                // element order (2i = low nibble, 2i+1 = high nibble). The scale is
+                // taken from the loaded vector: a separate scalar load next to an
+                // unaligned vector load is miscompiled by Peano (see gemv_q_v4.cc).
+                aie::vector<int8_t, 32> raw = aie::load_unaligned_v<32>((const int8_t *)blk);
+                aie::vector<int16_t, 32> qi = raw.extract<16>(0).cast_to<int4>().unpack().unpack();
+                aie::vector<bfloat16, 32> wq = aie::concat(aie::to_float<bfloat16>(qi.extract<16>(0)),
+                                                           aie::to_float<bfloat16>(qi.extract<16>(1)));
+                bfloat16 scale = raw.cast_to<bfloat16>()[8];
+                aie::vector<bfloat16, 32> w01 = aie::mul(wq, scale).to_vector<bfloat16>();
                 aie::store_v(&wtile[t * DIM_K + b * 32], w01);
             }
         }

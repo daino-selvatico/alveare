@@ -1,4 +1,5 @@
 import argparse
+import os
 from pathlib import Path
 import numpy as np
 from ml_dtypes import bfloat16
@@ -15,7 +16,7 @@ from aie.iron import (
     Worker,
 )
 from aie.iron.controlflow import range_
-from aie.helpers.taplib import TensorTiler2D
+from aie.helpers.taplib import TensorTiler2D, TensorAccessPattern
 from aie.utils.benchmark import run_iters
 from aie.utils.hostruntime.argparse import add_benchmark_args, add_compile_args
 from aie.utils.hostruntime.cli import run_design_cli
@@ -41,16 +42,19 @@ def gemv_q_npu(
     m: CompileTime[int],
     k_tile: CompileTime[int],
 ):
-    ktb = (k_tile // 32) * 20  # packed bytes per (m-row, k_tile-col) weight tile row-set
+    # Bytes per 32-weight Q4 block in the device buffer: 20 (legacy, padded) or
+    # 18 (ALVEARE_GEMV_QBLK=18, v4 kernel only; the host drops the 2 pad bytes).
+    qblk = int(os.environ.get("ALVEARE_GEMV_QBLK", "20"))
+    ktb = (k_tile // 32) * qblk  # packed bytes per (m-row, k_tile-col) weight tile row-set
 
-    kernel_flags = [f"-DDIM_M={m}", f"-DDIM_K={k_tile}", "-O3"]
+    kernel_flags = [f"-DDIM_M={m}", f"-DDIM_K={k_tile}", f"-DQBLK={qblk}", "-O3"]
     w_ty = np.ndarray[(m * ktb,), np.dtype[np.uint8]]
     x_ty = np.ndarray[(k_tile,), np.dtype[bfloat16]]
     y_ty = np.ndarray[(m,), np.dtype[bfloat16]]
 
     gemv_kernel = ExternalFunction(
         "gemv_q",
-        source_file=str(Path(__file__).parent / "gemv_q.cc"),
+        source_file=str(Path(__file__).parent / os.environ.get("ALVEARE_GEMV_SRC", "gemv_q_v4.cc")),
         arg_types=[w_ty, x_ty, y_ty],
         compile_flags=kernel_flags,
         include_dirs=[cxx_header_path()],
@@ -75,7 +79,7 @@ def gemv_q_npu(
                 of_x.release(1)
             of_y.release(1)
 
-    W_ty = np.ndarray[(N, (K // 32) * 20), np.dtype[np.uint8]]
+    W_ty = np.ndarray[(N, (K // 32) * qblk), np.dtype[np.uint8]]
     X_ty = np.ndarray[(K,), np.dtype[bfloat16]]
     Y_ty = np.ndarray[(N,), np.dtype[bfloat16]]
 
@@ -108,16 +112,35 @@ def gemv_q_npu(
         W_l3l2 = [None] * n_aie_cols
         Y_l2l3 = [None] * n_aie_cols
 
+        # ALVEARE_GEMV_DUALW=1: stream each column's weights over BOTH shim MM2S
+        # channels (two L3->L2 fifos, each split to 2 of the column's 4 cores)
+        # instead of one, like FastFlowLM's 8x2 weight streams.
+        dualw = os.environ.get("ALVEARE_GEMV_DUALW") == "1"
+        W_l3l2b = [None] * n_aie_cols
+        # (column 0 stays single-stream: its shim's 2nd MM2S carries x)
+        is_dual = lambda col: dualw and col != 0
         for col in range(n_aie_cols):
-            W_l3l2[col] = ObjectFifo(w_l2_ty, name=f"W_L3L2_{col}", depth=2)
-            wsub = W_l3l2[col].cons().split(
-                [m * ktb * r for r in range(n_aie_rows)],
-                obj_types=[w_ty] * n_aie_rows,
-                names=[f"W_L2L1_{col}_{r}" for r in range(n_aie_rows)],
-                depths=[2] * n_aie_rows,
-            )
-            for r in range(n_aie_rows):
-                W_l2l1[r][col] = wsub[r]
+            if is_dual(col):
+                half_ty = np.ndarray[(2 * m * ktb,), np.dtype[np.uint8]]
+                for h, arr in ((0, W_l3l2), (1, W_l3l2b)):
+                    arr[col] = ObjectFifo(half_ty, name=f"W_L3L2_{col}_{h}", depth=2)
+                    wsub = arr[col].cons().split(
+                        [0, m * ktb], obj_types=[w_ty] * 2,
+                        names=[f"W_L2L1_{col}_{2 * h + r}" for r in range(2)],
+                        depths=[2, 2],
+                    )
+                    for r in range(2):
+                        W_l2l1[2 * h + r][col] = wsub[r]
+            else:
+                W_l3l2[col] = ObjectFifo(w_l2_ty, name=f"W_L3L2_{col}", depth=2)
+                wsub = W_l3l2[col].cons().split(
+                    [m * ktb * r for r in range(n_aie_rows)],
+                    obj_types=[w_ty] * n_aie_rows,
+                    names=[f"W_L2L1_{col}_{r}" for r in range(n_aie_rows)],
+                    depths=[2] * n_aie_rows,
+                )
+                for r in range(n_aie_rows):
+                    W_l2l1[r][col] = wsub[r]
 
             Y_l2l3[col] = ObjectFifo(y_l2_ty, name=f"Y_L2L3_{col}", depth=2)
             ysub = Y_l2l3[col].prod().join(
@@ -129,6 +152,11 @@ def gemv_q_npu(
             for r in range(n_aie_rows):
                 Y_l1l2[r][col] = ysub[r]
 
+        # ALVEARE_GEMV_RUNTIME_N=1: each pass of the cores' while(true) loop does ONE
+        # output m-tile, so the core programs (and the whole xclbin) no longer depend
+        # on N; only the runtime sequence (insts) streams N/(32*m) tiles per core.
+        # Kernels with the same K/m/k_tile can then share one hardware context.
+        core_tiles = 1 if os.environ.get("ALVEARE_GEMV_RUNTIME_N") == "1" else tpc
         workers = Worker.grid(
             n_aie_rows,
             n_aie_cols,
@@ -140,7 +168,7 @@ def gemv_q_npu(
                     Y_l1l2[row][col].prod(),
                     zero_kernel,
                     gemv_kernel,
-                    tpc,
+                    core_tiles,
                     kt,
                 ],
                 stack_size=0xF00,
@@ -149,7 +177,7 @@ def gemv_q_npu(
 
         # Per-column weight tap: (4*m, ktb) blocks, tpc rounds x kt k-chunks.
         w_col_taps = TensorTiler2D.group_tiler(
-            (N, (K // 32) * 20), (n_aie_rows * m, ktb), (tpc, kt), prune_step=False
+            (N, (K // 32) * qblk), (n_aie_rows * m, ktb), (tpc, kt), prune_step=False
         )
         # x: one round of k-chunks, replayed tpc times (broadcast to all cores).
         x_tap = TensorTiler2D.group_tiler(
@@ -166,7 +194,16 @@ def gemv_q_npu(
             tg = rt.task_group()
             rt.fill(of_x.prod(), x_in, x_tap, task_group=tg)
             for col in range(n_aie_cols):
-                rt.fill(W_l3l2[col].prod(), w_in, w_col_taps[col], task_group=tg)
+                if is_dual(col):
+                    KB = (K // 32) * qblk
+                    base = col * tpc * n_aie_rows * m * KB
+                    for h, arr in ((0, W_l3l2), (1, W_l3l2b)):
+                        tap = TensorAccessPattern(
+                            (N, KB), base + h * 2 * m * KB,
+                            [tpc, kt, 2 * m, ktb], [n_aie_rows * m * KB, ktb, KB, 1])
+                        rt.fill(arr[col].prod(), w_in, tap, task_group=tg)
+                else:
+                    rt.fill(W_l3l2[col].prod(), w_in, w_col_taps[col], task_group=tg)
                 rt.drain(Y_l2l3[col].cons(), y_out, y_col_taps[col], wait=True, task_group=tg)
             rt.finish_task_group(tg)
         return Program(iron.get_current_device(), rt).resolve_program()
@@ -201,7 +238,7 @@ def gemv_q_npu(
         )
 
     w_taps = TensorTiler2D.group_tiler(
-        (N, (K // 32) * 20), (m, ktb), (N_div_n_cores // m, K // k_tile), prune_step=False
+        (N, (K // 32) * qblk), (m, ktb), (N_div_n_cores // m, K // k_tile), prune_step=False
     )
     x_tap = TensorTiler2D.group_tiler(
         (1, K), (1, k_tile), (1, K // k_tile), pattern_repeat=N_div_n_cores // m, prune_step=False
@@ -261,12 +298,17 @@ def _run_and_verify(opts):
     # Quantize and pack using our Q4_0 and combined routines
     w_q4_np, scales_np = quantize_to_q4_0(W_fp32)
     w_combined_np = pack_to_combined(w_q4_np, scales_np)
+    if int(os.environ.get("ALVEARE_GEMV_QBLK", "20")) == 18:
+        # device layout: drop the 2 pad bytes of every 20-byte block
+        w_dev = w_combined_np.reshape(opts.N, opts.K // 32, 20)[:, :, :18].copy()
+    else:
+        w_dev = w_combined_np
     
     # Create NPU tensors
     dev = _resolve_full_device(opts)
-    w_combined_t = iron.tensor(w_combined_np.reshape(-1), dtype=np.uint8, device=dev)
-    x_t = iron.tensor(x_np.astype(bfloat16), dtype=bfloat16, device=dev)
-    y_t = iron.zeros(opts.N, dtype=bfloat16, device=dev)
+    w_combined_t = iron.tensor(w_dev.reshape(-1), dtype=np.uint8, device="npu")
+    x_t = iron.tensor(x_np.astype(bfloat16), dtype=bfloat16, device="npu")
+    y_t = iron.zeros(opts.N, dtype=bfloat16, device="npu")
     
     bench = run_iters(
         gemv_q_npu,
@@ -290,6 +332,9 @@ def _run_and_verify(opts):
     # tolerance is meaningless here. Report max_diff as a sanity signal instead:
     # ~2-3 means the dataflow is correct; a huge value means it is garbage. Final
     # bit-exact validation is done against the production runtime.
+    if os.environ.get("ALVEARE_GEMV_DUMP"):
+        np.save(os.environ["ALVEARE_GEMV_DUMP"], actual.astype(np.float32))
+        np.save(os.environ["ALVEARE_GEMV_DUMP"] + ".ref.npy", expected.astype(np.float32))
     diff = np.abs(actual.astype(np.float32) - expected.astype(np.float32))
     max_diff = float(np.max(diff))
     print(f"CHECK max_diff_vs_cpu_ref={max_diff:.4f} "

@@ -1,4 +1,5 @@
 import argparse
+import os
 from pathlib import Path
 import numpy as np
 from ml_dtypes import bfloat16
@@ -48,13 +49,15 @@ def gemm_q_npu(
 
     N_div_n_cores = N // n_cores
 
-    w_ty = np.ndarray[(m * (k_tile // 32) * 20,), np.dtype[np.uint8]]
+    # bytes per 32-weight Q4 block on the device: 20 (padded) or 18 (no pad)
+    qblk = int(os.environ.get("ALVEARE_GEMM_QBLK", "20"))
+    w_ty = np.ndarray[(m * (k_tile // 32) * qblk,), np.dtype[np.uint8]]
     x_ty = np.ndarray[(B * k_tile,), np.dtype[bfloat16]]
     # y accumulates in fp32 across the K//k_tile kernel calls (the fp32 mmul
     # accumulator must persist between calls; full-K per call would not fit L1).
     y_ty = np.ndarray[(B * m,), np.dtype[np.float32]]
 
-    kernel_flags = [f"-DDIM_M={m}", f"-DDIM_K={k_tile}", f"-DDIM_B={B}", "-O3"]
+    kernel_flags = [f"-DDIM_M={m}", f"-DDIM_K={k_tile}", f"-DDIM_B={B}", f"-DQBLK={qblk}", "-O3"]
 
     gemm_kernel = ExternalFunction(
         "gemm_q",
@@ -110,13 +113,13 @@ def gemm_q_npu(
             )
         )
 
-    W_ty = np.ndarray[(N, (K // 32) * 20), np.dtype[np.uint8]]
+    W_ty = np.ndarray[(N, (K // 32) * qblk), np.dtype[np.uint8]]
     X_ty = np.ndarray[(B, K), np.dtype[bfloat16]]
     Y_ty = np.ndarray[(B, N), np.dtype[np.float32]]
 
     w_taps = TensorTiler2D.group_tiler(
-        (N, (K // 32) * 20),
-        (m, (k_tile // 32) * 20),
+        (N, (K // 32) * qblk),
+        (m, (k_tile // 32) * qblk),
         (N_div_n_cores // m, K // k_tile),
         prune_step=False
     )
@@ -166,7 +169,10 @@ def _run_and_verify(opts):
     w_q4_np, scales_np = quantize_to_q4_0(W_fp32)
     w_combined_np = pack_to_combined(w_q4_np, scales_np)
     
-    w_combined_t = iron.tensor(w_combined_np.reshape(-1), dtype=np.uint8, device="npu")
+    w_dev = w_combined_np
+    if int(os.environ.get("ALVEARE_GEMM_QBLK", "20")) == 18:
+        w_dev = w_combined_np.reshape(opts.N, opts.K // 32, 20)[:, :, :18].copy()
+    w_combined_t = iron.tensor(w_dev.reshape(-1), dtype=np.uint8, device="npu")
     X_t = iron.tensor(X_np.astype(bfloat16).reshape(-1), dtype=bfloat16, device="npu")
     Y_t = iron.zeros(opts.B * opts.N, dtype=np.float32, device="npu")
     

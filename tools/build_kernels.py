@@ -59,20 +59,24 @@ def n_cores_for(N: int) -> int:
     return 1
 
 
-def ffn_n_cores_for(I: int) -> int:
+def ffn_n_cores_for(I: int, m_I: int = M) -> int:
     """Mirror the core-count heuristic in ffn_fused.py."""
-    if I % (32 * M) == 0:
-        return 32
-    elif I % (16 * M) == 0:
-        return 16
-    elif I % (8 * M) == 0:
-        return 8
-    elif I % (4 * M) == 0:
-        return 4
-    elif I % (2 * M) == 0:
-        return 2
-    else:
-        return 1
+    for n in (32, 16, 8, 4, 2):
+        if I % (n * m_I) == 0:
+            return n
+    return 1
+
+
+def ffn_m_I(I: int) -> int:
+    """Row tile of the fused FFN. m_I=64 gives every `down` row 2 Q4 blocks, so
+    the v4 core loop amortizes its per-row reduce (4096x16384: 5.07 -> 4.10 ms,
+    2560x10240: 2.27 -> 1.73 ms, same error); 128 does not fit L1. The runtime
+    reads m_I from the manifest and packs the weights accordingly.
+
+    Opt-in (ALVEARE_FFN_MI=64): in the real 12B decode the v4 FFN already runs at
+    ~40 GB/s (DMA-bound), so m_I=64 measured no end-to-end gain (151 vs 152 ms)."""
+    want = int(os.environ.get("ALVEARE_FFN_MI", M))
+    return want if want != M and I % (32 * want) == 0 else M
 
 
 def kernel_key(e: dict) -> tuple:
@@ -108,12 +112,15 @@ def parse_xclbin_filename(xclbin_path: Path) -> dict | None:
             "n_cores": n_cores_for(N),
             "xclbin": fname, "insts": insts_path.name
         }
-    m = re.match(r"^ffn_fused_(\d+)x(\d+)_([a-zA-Z0-9_]+)\.xclbin$", fname)
+    # m_I != 32 is encoded in the filename ("_m64") because the runtime packs the
+    # FFN weights by it: recovering a manifest with the wrong m_I gives garbage.
+    m = re.match(r"^ffn_fused_(\d+)x(\d+)_([a-zA-Z]+)(?:_m(\d+))?\.xclbin$", fname)
     if m:
         H, I, act = int(m.group(1)), int(m.group(2)), m.group(3)
+        m_I = int(m.group(4)) if m.group(4) else M
         return {
-            "kind": "ffn_fused", "H": H, "I": I, "m_I": M, "k_tile": K_TILE,
-            "activation": act, "n_cores": ffn_n_cores_for(I),
+            "kind": "ffn_fused", "H": H, "I": I, "m_I": m_I, "k_tile": K_TILE,
+            "activation": act, "n_cores": ffn_n_cores_for(I, m_I),
             "xclbin": fname, "insts": insts_path.name
         }
     return None
@@ -190,28 +197,111 @@ def enumerate_shapes(weights_dir: Path, num_layers: int, model_type: str = "") -
     return gemv_shapes, ffn_shapes
 
 
+def gemv_tiling(N: int, K: int) -> tuple[int, int, int]:
+    """(m, k_tile, n_cores) for the v4 gemv core loop.
+
+    The v4 kernel (kernels/gemv_q/gemv_q_v4.cc) is ~15 bundles per 32 weights, so
+    per-call/per-row overheads now matter: a bigger k_tile amortizes them
+    (16384x4096: k256 1852 us -> k1024 1032 us). m=16 keeps the 4-row memtile
+    split and the L1 double-buffers small (16 x 1280 x 20/32 = 12.8 KB). The host
+    weight layout is row-major regardless of (m, k_tile), so this is xclbin-only.
+    """
+    for m in (16, 32):
+        if N % (32 * m) == 0:
+            for kt in (1280, 1024, 512, 256):
+                if K % kt == 0:
+                    return m, kt, 32
+    return M, K_TILE, n_cores_for(N)   # legacy fallback (<=8 cores)
+
+
+def gemv_qblk() -> int:
+    """Bytes per 32-weight Q4 block in the device weight buffers (gemv + gemm).
+
+    18 (no pad) with the v4 kernels: -10% DMA traffic on a bandwidth-bound
+    decode; the runtime drops the pad on upload. Legacy gemv source -> 20.
+    Override with ALVEARE_GEMV_QBLK."""
+    if os.environ.get("ALVEARE_GEMV_SRC", "gemv_q_v4.cc") != "gemv_q_v4.cc":
+        return 20
+    return int(os.environ.get("ALVEARE_GEMV_QBLK", "18"))
+
+
 def compile_gemv(N: int, K: int, out: Path, force: bool = False) -> dict:
     name = f"gemv_{N}x{K}"
     xclbin = out / f"{name}.xclbin"
     insts = out / f"{name}.insts"
-    entry = {"kind": "gemv", "N": N, "K": K, "m": M, "k_tile": K_TILE,
-             "n_cores": n_cores_for(N),
+    m, kt, nc = gemv_tiling(N, K)
+    # v4 reads 18-byte Q4 blocks (the runtime drops the 2 pad bytes on upload):
+    # -10% DMA traffic for a bandwidth-bound kernel. Legacy source -> 20.
+    legacy = os.environ.get("ALVEARE_GEMV_SRC", "gemv_q_v4.cc") != "gemv_q_v4.cc"
+    qblk = gemv_qblk()
+    os.environ["ALVEARE_GEMV_QBLK"] = str(qblk)   # read by gemv_q_npu at compile time
+    entry = {"kind": "gemv", "N": N, "K": K, "m": m, "k_tile": kt,
+             "n_cores": nc, "core": "legacy" if legacy else "v4", "qblk": qblk,
              "xclbin": xclbin.name, "insts": insts.name}
+    # Runtime-N (32-core v4 path): the core programs no longer depend on N, so
+    # every gemv with the same (K, m, k_tile, qblk) has an identical device config
+    # and can share ONE xclbin / hardware context; only the insts differ. The
+    # runtime then switches between those shapes with no ~2.5-3.5 ms context swap.
+    runtime_n = (not legacy and nc == 32
+                 and os.environ.get("ALVEARE_GEMV_RUNTIME_N", "1") == "1")
+    if runtime_n:
+        os.environ["ALVEARE_GEMV_RUNTIME_N"] = "1"
     if not force and xclbin.exists() and insts.exists():
         print(f"Skipping compile of {name} ({xclbin.name} exists)")
-        return entry
-
-    gemv_q_npu.specialize(N=N, K=K, m=M, k_tile=K_TILE).compile(
-        xclbin_path=str(xclbin), inst_path=str(insts))
+    else:
+        gemv_q_npu.specialize(N=N, K=K, m=m, k_tile=kt).compile(
+            xclbin_path=str(xclbin), inst_path=str(insts))
+    if runtime_n:
+        _share_gemv_context(entry, xclbin, out, f"gemv_ctx_k{K}_m{m}_kt{kt}_q{qblk}.xclbin")
     return entry
+
+
+def _device_config_signature(xclbin: Path) -> str | None:
+    """Hash of everything that configures the array (PDI + CDOs), or None."""
+    import hashlib
+    prj = xclbin.with_suffix(".prj")
+    parts = ["main.pdi", "main_aie_cdo_elfs.bin", "main_aie_cdo_init.bin",
+             "main_aie_cdo_enable.bin"]
+    h = hashlib.sha256()
+    for f in parts:
+        fp = prj / f
+        if not fp.exists():
+            return None
+        h.update(fp.read_bytes())
+    return h.hexdigest()
+
+
+def _share_gemv_context(entry: dict, xclbin: Path, out: Path, canon_name: str) -> None:
+    """Point `entry` at a shared xclbin when its device config is identical.
+
+    Verified, not assumed: the PDI/CDO hash of this build must equal the one
+    recorded for the shared xclbin (gemv_ctx.json); otherwise the entry keeps
+    its own xclbin (and its own hardware context)."""
+    reg_path = out / "gemv_ctx.json"
+    reg = json.loads(reg_path.read_text()) if reg_path.exists() else {}
+    sig = _device_config_signature(xclbin)
+    if sig is None:
+        return
+    canon = out / canon_name
+    if canon_name not in reg or not canon.exists():
+        shutil.copy(xclbin, canon)
+        reg[canon_name] = sig
+        reg_path.write_text(json.dumps(reg, indent=1))
+    if reg[canon_name] == sig:
+        entry["xclbin"] = canon_name
+    else:
+        print(f"[runtime-N] {xclbin.name}: device config differs from {canon_name}; not shared")
 
 
 def compile_gemm(B: int, N: int, K: int, out: Path, force: bool = False) -> dict:
     name = f"gemm_{N}x{K}_b{B}"
     xclbin = out / f"{name}.xclbin"
     insts = out / f"{name}.insts"
+    # The batched gemm reads the SAME resident weight buffers as the gemv of its
+    # shape, so it must use the same Q4 block size (the runtime refuses a mismatch).
+    qblk = gemv_qblk()
     entry = {"kind": "gemm", "B": B, "N": N, "K": K, "m": M, "k_tile": K_TILE,
-             "n_cores": n_cores_for(N),
+             "n_cores": n_cores_for(N), "qblk": qblk,
              "xclbin": xclbin.name, "insts": insts.name}
     if not force and xclbin.exists() and insts.exists():
         print(f"Skipping compile of {name} ({xclbin.name} exists)")
@@ -220,6 +310,7 @@ def compile_gemm(B: int, N: int, K: int, out: Path, force: bool = False) -> dict
     with tempfile.TemporaryDirectory(prefix=f"gc_{N}x{K}_b{B}_") as tmpdir:
         env = os.environ.copy()
         env["NPU_CACHE_HOME"] = tmpdir
+        env["ALVEARE_GEMM_QBLK"] = str(qblk)
         cmd = [
             sys.executable,
             str(ROOT / "kernels" / "gemm_q" / "gemm_q.py"),
@@ -251,11 +342,12 @@ def compile_gemm(B: int, N: int, K: int, out: Path, force: bool = False) -> dict
 
 
 def compile_ffn_fused(H: int, I: int, activation: str, out: Path, force: bool = False) -> dict:
-    name = f"ffn_fused_{H}x{I}_{activation}"
+    m_I = ffn_m_I(I)
+    name = f"ffn_fused_{H}x{I}_{activation}" + (f"_m{m_I}" if m_I != M else "")
     xclbin = out / f"{name}.xclbin"
     insts = out / f"{name}.insts"
-    n_cores = ffn_n_cores_for(I)
-    entry = {"kind": "ffn_fused", "H": H, "I": I, "m_I": M, "k_tile": K_TILE, "activation": activation,
+    n_cores = ffn_n_cores_for(I, m_I)
+    entry = {"kind": "ffn_fused", "H": H, "I": I, "m_I": m_I, "k_tile": K_TILE, "activation": activation,
              "n_cores": n_cores,
              "xclbin": xclbin.name, "insts": insts.name}
     if not force and xclbin.exists() and insts.exists():
@@ -268,7 +360,7 @@ def compile_ffn_fused(H: int, I: int, activation: str, out: Path, force: bool = 
     # cache path (same source/flags/device) self-verifies and runs correctly. So warm
     # the cache with a no-arg compile() and copy the correct artifacts into out/.
     cached_xclbin, cached_insts = ffn_fused_npu.specialize(
-        H=H, I=I, m_I=M, k_tile=K_TILE, activation=activation).compile()
+        H=H, I=I, m_I=m_I, k_tile=K_TILE, activation=activation).compile()
     shutil.copy(cached_xclbin, xclbin)
     shutil.copy(cached_insts, insts)
     return entry

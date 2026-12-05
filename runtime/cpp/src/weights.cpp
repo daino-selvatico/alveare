@@ -374,8 +374,14 @@ ModelWeights load_weights(const std::string& dir, const ModelConfig& config, Com
         
         std::string ffn_path = dir + "/blk." + std::to_string(l) + ".ffn_fused.weight_packed.npy";
         NpyArray ffn_arr{};
+        // Pre-packed fused-FFN weights on disk use the original (m_I=32,
+        // k_tile=256) tiling; skip them when the manifest kernel uses another
+        // tiling, so the weights get re-packed from gate/up/down below.
+        int ffn_mI = 32, ffn_kt = 256;
+        reg.ffn_fused_tiling(H_padded, I_padded, act_type, ffn_mI, ffn_kt);
+        const bool ffn_prepacked_ok = (ffn_mI == 32 && ffn_kt == 256);
         try {
-            ffn_arr = load_npy(ffn_path);
+            if (ffn_prepacked_ok) ffn_arr = load_npy(ffn_path);
         } catch (...) {
             ffn_arr.data = nullptr;
         }
@@ -489,8 +495,8 @@ ModelWeights load_weights(const std::string& dir, const ModelConfig& config, Com
                               << lw.os_down.size() << " gemv tiles of (" << TN << "," << TK << ")\n";
             }
         } else if (lw.w_ffn_fused == kInvalidWeight && reg.has_ffn_fused(H_padded, I_padded, act_type) && !w_gate.empty() && !w_up.empty() && !w_down.empty()) {
-            int k_tile = 256;
-            auto fused = pack_ffn_fused_weights(w_gate, w_up, w_down, H_padded, I_padded, 32, k_tile);
+            // The packed layout depends on the kernel tiling (manifest "m_I"/"k_tile").
+            auto fused = pack_ffn_fused_weights(w_gate, w_up, w_down, H_padded, I_padded, ffn_mI, ffn_kt);
             lw.w_ffn_fused = reg.create_ffn_fused_weight(H_padded, I_padded, act_type, fused.data(), fused.size());
         } else if (lw.w_ffn_fused == kInvalidWeight && lw.os_gateup.empty() && !w_gate.empty() && !w_up.empty() && !w_down.empty()) {
             if (reg.has_gemv(I_padded, H_padded) && reg.has_gemv(H_padded, I_padded)) {
