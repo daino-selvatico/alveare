@@ -3,13 +3,15 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from runtime.py.catalog import ENGINES, Catalog
 from runtime.py.devices import DeviceProbe
+from runtime.py.events import EventHub
+from runtime.py.jobs import JobError, JobRegistry
 from runtime.py.slots import SlotError, SlotManager
 
 
@@ -26,8 +28,15 @@ def _slot_error(e: SlotError) -> JSONResponse:
     return JSONResponse(status_code=e.status, content={"detail": e.message, "reasons": e.reasons})
 
 
+def is_admin(scope_holder) -> bool:
+    """Ruolo messo dal middleware di autenticazione (HTTP e WebSocket)."""
+    st = scope_holder.scope.get("state") or {}
+    return st.get("alveare_role") == "admin"
+
+
 def create_v1_router(probe_getter: Callable[[], DeviceProbe], catalog_getter: Callable[[], Catalog],
-                     slots_getter: Optional[Callable[[], SlotManager]] = None) -> APIRouter:
+                     slots_getter: Optional[Callable[[], SlotManager]] = None,
+                     jobs_getter: Optional[Callable[[], JobRegistry]] = None) -> APIRouter:
     r = APIRouter(prefix="/api/v1", tags=["v1"])
 
     async def devices_list():
@@ -65,6 +74,26 @@ def create_v1_router(probe_getter: Callable[[], DeviceProbe], catalog_getter: Ca
     async def catalog():
         return await run_in_threadpool(catalog_getter().installable)
 
+    if jobs_getter is not None:
+        @r.get("/jobs")
+        async def jobs(request: Request):
+            admin = is_admin(request)
+            return [j.as_dict() for j in await run_in_threadpool(jobs_getter().list, admin)]
+
+        @r.get("/jobs/{job_id}")
+        async def job(job_id: str, request: Request):
+            try:
+                return (await run_in_threadpool(jobs_getter().get, job_id, is_admin(request))).as_dict()
+            except JobError as e:
+                return JSONResponse(status_code=e.status, content={"detail": e.message})
+
+        @r.delete("/jobs/{job_id}")
+        async def job_cancel(job_id: str):
+            try:
+                return (await run_in_threadpool(jobs_getter().cancel, job_id)).as_dict()
+            except JobError as e:
+                return JSONResponse(status_code=e.status, content={"detail": e.message})
+
     if slots_getter is None:
         return r
 
@@ -81,10 +110,13 @@ def create_v1_router(probe_getter: Callable[[], DeviceProbe], catalog_getter: Ca
 
     @r.post("/slots/{slot_id}/load", status_code=202)
     async def slot_load(slot_id: str, req: SlotLoadRequest):
+        mgr = slots_getter()
         try:
-            return (await run_in_threadpool(slots_getter().load, slot_id, req.model, req.device)).as_dict()
+            v = await run_in_threadpool(mgr.load, slot_id, req.model, req.device)
         except SlotError as e:
             return _slot_error(e)
+        job = mgr._jobs.get(slot_id)
+        return {"slot": v.as_dict(), "job": job.as_dict() if job else None}
 
     @r.post("/slots/{slot_id}/unload")
     async def slot_unload(slot_id: str, req: Optional[SlotUnloadRequest] = None):
@@ -92,5 +124,31 @@ def create_v1_router(probe_getter: Callable[[], DeviceProbe], catalog_getter: Ca
             return (await run_in_threadpool(slots_getter().unload, slot_id, bool(req and req.force))).as_dict()
         except SlotError as e:
             return _slot_error(e)
+
+    return r
+
+
+def create_state_router(hub_getter: Callable[[], EventHub]) -> APIRouter:
+    """`WS /ws/state?logs=1`: snapshot iniziale e poi eventi (protocollo in docs/protocols/state.md)."""
+    r = APIRouter()
+
+    @r.websocket("/ws/state")
+    async def ws_state(websocket: WebSocket):
+        await websocket.accept()
+        hub = hub_getter()
+        logs = websocket.query_params.get("logs") in ("1", "true", "yes")
+        sub, snapshot = await hub.subscribe(admin=is_admin(websocket), logs=logs)
+        try:
+            await websocket.send_json(snapshot)
+            while True:
+                msg = await sub.queue.get()
+                await websocket.send_json(msg)
+                if msg["type"] == "resync":
+                    await websocket.close(code=1013)
+                    break
+        except WebSocketDisconnect:
+            pass
+        finally:
+            hub.unsubscribe(sub)
 
     return r

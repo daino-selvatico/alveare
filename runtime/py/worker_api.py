@@ -30,6 +30,18 @@ def require_local(request: Request) -> None:
     raise HTTPException(403, "delega e gestione dell'operaio sono riservate agli admin (localhost o token admin)")
 
 
+class WorkerStartRequest(BaseModel):
+    profile: Optional[str] = None
+
+
+class DelegateRequest(BaseModel):
+    task: str
+    repo: str
+    allowed_commands: Optional[List[str]] = None
+    max_turns: int = 30
+    wait_s: float = 0  # >0: attende fino a tanto la fine del lavoro prima di rispondere
+
+
 class WorkerService:
     def __init__(self, cfg_dict: Optional[Dict[str, Any]], log: Callable[[str], None]):
         self.cfg = WorkerConfig.from_dict(cfg_dict)

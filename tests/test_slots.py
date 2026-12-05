@@ -21,7 +21,7 @@ from runtime.py.slots import SlotError, SlotManager  # noqa: E402
 def mk_slot(model, device, status="stopped"):
     return SimpleNamespace(model=model, device=device, status=status, process=None, is_loaded=status == "running",
                            load_progress=100.0 if status == "running" else 0.0, load_step="", last_error="",
-                           tok_per_sec=0.0, host="127.0.0.1", port=8000)
+                           tok_per_sec=0.0, host="127.0.0.1", port=8000, start_time=0.0)
 
 
 class FakeEngine:
@@ -65,6 +65,7 @@ def make_manager(tmp_path, devices=None):
         def fn(ref, dev):
             calls.append((sid, ref, dev))
             slots[sid].model, slots[sid].device, slots[sid].status = ref, dev, "starting"
+            slots[sid].start_time += 1.0  # come gli starter veri: ogni avvio ha il suo start_time
             return True
         return fn
 
@@ -239,7 +240,8 @@ def test_v1_slot_routes(api):
     r = client.get("/api/v1/slots")
     assert r.status_code == 200 and [s["id"] for s in r.json()] == ["llm", "stt", "tts", "operaio"]
     r = client.post("/api/v1/slots/llm/load", json={"model": "gemma4-e4b", "device": "cpu"})
-    assert r.status_code == 202 and r.json()["status"] == "starting"
+    assert r.status_code == 202 and r.json()["slot"]["status"] == "starting"
+    assert r.json()["job"]["kind"] == "slot.load" and r.json()["slot"]["job"] == r.json()["job"]["id"]
     assert calls[-1] == ("llm", "gemma4-e4b", "cpu")
     r = client.post("/api/v1/slots/llm/load", json={"model": "gemma4-e4b", "device": "npu0"})
     assert r.status_code == 409 and r.json()["reasons"]

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from runtime.py.catalog import Catalog, Model, legacy_device_kind
+from runtime.py.jobs import ACTIVE, Job, JobRegistry
 
 # slot -> (task, engine ammessi, etichetta)
 SLOTS: Dict[str, Dict[str, Any]] = {
@@ -58,6 +59,7 @@ class SlotView:
     tok_per_sec: Optional[float] = None
     endpoint: Optional[str] = None
     busy: bool = False
+    job: Optional[str] = None  # id del job di caricamento in corso
     extra: Dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> Dict[str, Any]:
@@ -74,7 +76,8 @@ class SlotManager:
     def __init__(self, *, slots: Dict[str, Any], starters: Dict[str, Callable[[str, str], Any]],
                  stopper: Callable[[str], Any], worker_getter: Callable[[], Any],
                  catalog_getter: Callable[[], Catalog], devices_getter: Callable[[], List[Dict]],
-                 log: Callable[[str], None] = print, run_async: Optional[Callable[[Callable[[], None]], None]] = None):
+                 log: Callable[[str], None] = print, run_async: Optional[Callable[[Callable[[], None]], None]] = None,
+                 jobs: Optional[JobRegistry] = None):
         self._slots = slots  # i ModelSlot del control server (stato condiviso con le API vecchie)
         self._starters = starters  # slot -> fn(model_ref, device_legacy)
         self._stopper = stopper
@@ -84,6 +87,8 @@ class SlotManager:
         self.log = log
         self._run_async = run_async or (lambda fn: threading.Thread(target=fn, daemon=True).start())
         self._locks = {sid: threading.Lock() for sid in SLOTS}
+        self.jobs = jobs or JobRegistry()
+        self._jobs: Dict[str, Job] = {}  # slot -> ultimo job di caricamento
 
     # ------------------------------------------------------------------ lettura
     def lock(self, slot_id: str) -> threading.Lock:
@@ -109,7 +114,18 @@ class SlotManager:
                 return m
         return None
 
+    def _active_job(self, slot_id: str) -> Optional[str]:
+        j = self._jobs.get(slot_id)
+        if j is not None and j.status in ACTIVE and j.refresh is not None:
+            j.refresh(j)
+        return j.id if j is not None and j.status in ACTIVE else None
+
     def view(self, slot_id: str, devices: Optional[List[Dict]] = None, models: Optional[List[Model]] = None) -> SlotView:
+        v = self._view(slot_id, devices, models)
+        v.job = self._active_job(slot_id)
+        return v
+
+    def _view(self, slot_id: str, devices: Optional[List[Dict]] = None, models: Optional[List[Model]] = None) -> SlotView:
         if slot_id not in SLOTS:
             raise SlotError(404, f"slot '{slot_id}' sconosciuto")
         devices = self._devices() if devices is None else devices
@@ -147,7 +163,7 @@ class SlotManager:
     # ------------------------------------------------------------------ scrittura
     def _free_after_unload(self, slot_id: str, devices: List[Dict], models: List[Model]) -> List[Dict]:
         """Lo slot occupato libera la sua memoria quando cambia modello: la si conta come libera."""
-        cur = self.view(slot_id, devices, models)
+        cur = self._view(slot_id, devices, models)
         if cur.status not in ("running", "starting") or not cur.model:
             return devices
         m = next((x for x in models if x.id == cur.model), None)
@@ -189,7 +205,7 @@ class SlotManager:
                 raise SlotError(409, f"'{m.id}' non può girare su {device}", p.reasons)
 
         if slot_id == "operaio":
-            return self._load_operaio(m)
+            return self._load_operaio(m, p.device)
 
         lock = self._locks[slot_id]
         if not lock.acquire(blocking=False):
@@ -202,15 +218,43 @@ class SlotManager:
             if slot_id in ("stt", "tts") and m.hf_model_id:
                 ref = m.hf_model_id  # gli engine audio si aspettano l'id Hugging Face (come le API vecchie)
             self.log(f"[Slot {slot_id}] carico {m.id} su {p.device} ({p.backend})")
+            # il job nasce prima dell'avvio: un caricamento velocissimo non deve sfuggire
+            job = self.jobs.create("slot.load", slot_id, f"Carico {m.id} su {p.device}", status="running",
+                                   progress=0.0, cancellable=True, detail={"model": m.id, "device": p.device})
+            self._jobs[slot_id] = job
             ok = self._starters[slot_id](ref, legacy)
+            s = self._slots[slot_id]
             if ok is False:
-                s = self._slots[slot_id]
+                job.finish("failed", s.last_error or f"avvio di '{m.id}' fallito")
                 raise SlotError(409, s.last_error or f"avvio di '{m.id}' fallito")
+            job.refresh = self._slot_job_refresher(slot_id, s.start_time)
+            job.cancel = lambda j, sid=slot_id: self._cancel_load(sid)
+            job.refresh(job)
         finally:
             lock.release()
         return self.view(slot_id)
 
-    def _load_operaio(self, m: Model) -> SlotView:
+    def _slot_job_refresher(self, slot_id: str, marker: float) -> Callable[[Job], None]:
+        """Lo stato del job si ricava dallo slot. `start_time` distingue questo caricamento da uno successivo."""
+        def refresh(j: Job) -> None:
+            s = self._slots[slot_id]
+            if s.start_time != marker:
+                j.finish("superseded", step="sostituito da un altro caricamento")
+            elif s.status == "running":
+                j.finish("done", step=s.load_step or "pronto")
+            elif s.status == "error":
+                j.finish("failed", s.last_error or "errore di caricamento")
+            elif s.status == "stopped":
+                j.finish("cancelled", step="slot arrestato")
+            else:
+                j.progress, j.step = s.load_progress, s.load_step
+        return refresh
+
+    def _cancel_load(self, slot_id: str) -> None:
+        with self._locks[slot_id]:
+            self._stopper(slot_id)
+
+    def _load_operaio(self, m: Model, device: str) -> SlotView:
         svc = self._worker()
         if self._operaio_model([m]) is None:
             raise SlotError(409, f"nessun profilo configurato per '{m.id}'",
@@ -225,12 +269,18 @@ class SlotManager:
         profile = svc.cfg.profiles[svc.cfg.default_profile]
         if not eng.is_alive():
             eng.status = "starting"  # visibile subito; se è già acceso, ensure() non lo tocca
+        # ensure() blocca fino a server pronto: è il thread a chiudere il job (avvio non interrompibile)
+        job = self.jobs.create("slot.load", "operaio", f"Avvio operaio ({m.id}, profilo {profile.name})",
+                               status="running", detail={"model": m.id, "device": device, "profile": profile.name})
+        self._jobs["operaio"] = job
 
         def run():
             try:
                 eng.ensure(profile)
+                job.finish("done", step=f"pronto (profilo {profile.name})")
             except Exception as e:  # lo stato di errore lo imposta già l'engine
                 self.log(f"[Slot operaio] avvio fallito: {e}")
+                job.finish("failed", str(e))
             finally:
                 lock.release()
 
@@ -246,6 +296,9 @@ class SlotManager:
                 raise SlotError(409, "l'operaio sta lavorando a una richiesta (usa force per interromperla)")
             eng.stop()
             return self.view(slot_id)
+        j = self._jobs.get(slot_id)
+        if j is not None and j.status in ACTIVE:
+            j.finish("cancelled", step="slot scaricato")
         with self._locks[slot_id]:
             self._stopper(slot_id)
         return self.view(slot_id)
