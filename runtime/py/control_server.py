@@ -126,7 +126,7 @@ def parse_file_upload(file_name: str, content: bytes, mime_type: Optional[str] =
 
     if file_type == "audio":
         try:
-            stt = WhisperSTT.get_instance()
+            stt = get_stt_engine()
             res = stt.transcribe(content, language="auto")
             text = res.get("text", "").strip()
             lang = res.get("language", "auto").upper()
@@ -723,6 +723,45 @@ def parse_server_log_line(line_str: str):
         state.last_error = line_str.strip()
 
 
+def resolve_stt_model_id(model: str) -> str:
+    """Alias dello slot STT -> id Hugging Face usato da WhisperSTT."""
+    m = (model or "").lower()
+    if "large-v3-turbo" in m or "turbo" in m:
+        return "openai/whisper-large-v3-turbo"
+    if "large-v3" in m or "large" in m:
+        return "openai/whisper-large-v3"
+    if "whisper" in m:
+        return "openai/whisper-base"
+    cfg_path = ROOT_DIR / f"quantized_weights_{model}" / "config.json"
+    if cfg_path.exists():
+        try:
+            with open(cfg_path) as cf:
+                cdata = json.load(cf)
+            if "hf_model_id" in cdata:
+                return cdata["hf_model_id"]
+        except Exception:
+            pass
+    return model or "openai/whisper-large-v3-turbo"
+
+
+def get_stt_engine(model: Optional[str] = None):
+    """Istanza Whisper coerente con lo slot STT (modello e dispositivo dello slot).
+
+    Prima gli endpoint chiamavano WhisperSTT.get_instance() coi default: questo sostituiva in silenzio
+    il modello/dispositivo dello slot (es. NPU -> CPU) senza che lo stato lo riflettesse.
+    Se si chiede esplicitamente un altro modello, lo slot viene aggiornato.
+    """
+    from runtime.py.whisper_stt import WhisperSTT
+    slot = state.slots["stt"]
+    alias = model or slot.model or "openai/whisper-large-v3-turbo"
+    device = slot.device or "cpu"
+    stt = WhisperSTT.get_instance(model_id=resolve_stt_model_id(alias), device=device)
+    if model and model != slot.model:
+        append_log(f"[STT Slot] modello cambiato su richiesta: {slot.model} -> {model} ({device})")
+        slot.model = model
+    return stt
+
+
 def start_stt_slot(model: str = "openai/whisper-large-v3-turbo", device: str = "cpu") -> bool:
     device = (device or "cpu").lower()
     dev_label = "NPU (AMD Ryzen AI XDNA2)" if device == "npu" else ("GPU (AMD Radeon 890M)" if device in ("gpu", "vulkan") else "CPU (Multi-Threaded)")
@@ -747,24 +786,7 @@ def start_stt_slot(model: str = "openai/whisper-large-v3-turbo", device: str = "
 
     def _load_stt_async():
         try:
-            stt_id = model
-            if "large-v3-turbo" in model.lower() or "turbo" in model.lower():
-                stt_id = "openai/whisper-large-v3-turbo"
-            elif "large-v3" in model.lower() or "large" in model.lower():
-                stt_id = "openai/whisper-large-v3"
-            elif "whisper" in model.lower():
-                stt_id = "openai/whisper-base"
-            else:
-                cfg_path = ROOT_DIR / f"quantized_weights_{model}" / "config.json"
-                if cfg_path.exists():
-                    try:
-                        with open(cfg_path) as cf:
-                            cdata = json.load(cf)
-                            if "hf_model_id" in cdata:
-                                stt_id = cdata["hf_model_id"]
-                    except Exception:
-                        pass
-
+            stt_id = resolve_stt_model_id(model)
             from runtime.py.whisper_stt import WhisperSTT
             stt = WhisperSTT.get_instance(model_id=stt_id, device=device)
             stt._ensure_loaded()
@@ -1445,9 +1467,10 @@ async def start_model_setup(req: ModelSetupRequest):
     if not re.match(r'^[a-zA-Z0-9_\-]+$', alias):
         raise HTTPException(status_code=400, detail="L'alias può contenere solo lettere, numeri, trattini e underscore.")
 
-    valid_archs = {"gemma4", "gemma4-e4b", "llama", "qwen", "custom"}
+    # le architetture ammesse vengono dal catalogo (prima era una lista a mano che escludeva whisper/kokoro/audio8)
+    valid_archs = {m["arch"] for m in SUPPORTED_MODELS} | {"custom"}
     if req.arch not in valid_archs:
-        raise HTTPException(status_code=400, detail=f"Architettura non supportata '{req.arch}'. Opzioni ammesse: {', '.join(valid_archs)}")
+        raise HTTPException(status_code=400, detail=f"Architettura non supportata '{req.arch}'. Opzioni ammesse: {', '.join(sorted(valid_archs))}")
 
     if req.source_type == "local":
         if not req.local_gguf_path:
@@ -1554,7 +1577,7 @@ async def upload_files(req: FileUploadRequest):
 @app.post("/v1/audio/transcriptions")
 async def audio_transcriptions(
     file: UploadFile = File(...),
-    model: Optional[str] = Form("whisper-large-v3-turbo"),
+    model: Optional[str] = Form(None),
     language: Optional[str] = Form(None),
     prompt: Optional[str] = Form(None),
     response_format: Optional[str] = Form("json"),
@@ -1565,10 +1588,8 @@ async def audio_transcriptions(
         if not content:
             raise HTTPException(status_code=400, detail="Empty audio file provided")
 
-        stt_slot = state.slots.get("stt")
-        active_model = model or (stt_slot.model if stt_slot and stt_slot.model else "openai/whisper-large-v3-turbo")
-        active_device = (stt_slot.device if stt_slot and stt_slot.device else "cpu")
-        stt = WhisperSTT.get_instance(model_id=active_model, device=active_device)
+        # "whisper-1" è il nome del modello OpenAI che molti client mandano di default: si usa lo slot
+        stt = get_stt_engine(None if model in (None, "", "whisper-1") else model)
         state.is_transcribing = True
         try:
             res = await asyncio.to_thread(stt.transcribe, content, language or "auto")
@@ -1597,10 +1618,13 @@ async def audio_transcriptions(
         raise HTTPException(status_code=500, detail=f"Audio transcription error: {e}")
 
 # OpenAI-compatible Text-to-Speech (TTS) API
+GENERIC_TTS_MODELS = (None, "", "tts", "default", "tts-1", "tts-1-hd")
+
+
 class OpenAISpeechRequest(BaseModel):
-    model: Optional[str] = "audio8-0.1b"
+    model: Optional[str] = None  # None/nomi generici OpenAI = modello dello slot TTS
     input: str
-    voice: Optional[str] = "valeria"
+    voice: Optional[str] = None  # None = voce predefinita del modello scelto
     response_format: Optional[str] = "wav"
     speed: Optional[float] = 1.0
     pitch: Optional[float] = 0.0
@@ -1622,12 +1646,13 @@ async def audio_speech(req: OpenAISpeechRequest):
         is_slot_loaded = tts_slot and tts_slot.is_loaded
 
         # If TTS slot is active and model was not explicitly overridden
-        if is_slot_loaded and (not req.model or req.model in ("audio8-0.1b", "tts", "default")):
+        req_model = None if req.model in GENERIC_TTS_MODELS else req.model
+        if is_slot_loaded and not req_model:
             target_model = tts_slot.model
             target_device = tts_slot.device
         else:
-            target_model = req.model or (tts_slot.model if is_slot_loaded else None) or state.active_model or "audio8-0.1b"
-            target_device = (tts_slot.device if is_slot_loaded else None) or state.device or ("cpu" if is_kokoro_model(target_model) else "npu")
+            target_model = req_model or (tts_slot.model if is_slot_loaded else None) or tts_slot.model or "audio8-0.1b"
+            target_device = (tts_slot.device if is_slot_loaded else None) or tts_slot.device or ("cpu" if is_kokoro_model(target_model) else "npu")
 
         is_kokoro = is_kokoro_model(target_model)
         native_sr = 24000 if is_kokoro else 44100
@@ -1743,8 +1768,8 @@ async def api_tts_generate(
         tts_slot = state.slots.get("tts")
         is_slot_loaded = tts_slot and tts_slot.is_loaded
 
-        target_model = model or (tts_slot.model if is_slot_loaded else None) or state.active_model or "audio8-0.1b"
-        target_device = device or (tts_slot.device if is_slot_loaded else None) or state.device or ("cpu" if is_kokoro_model(target_model) else "npu")
+        target_model = model or (tts_slot.model if is_slot_loaded else None) or tts_slot.model or "audio8-0.1b"
+        target_device = device or (tts_slot.device if is_slot_loaded else None) or tts_slot.device or ("cpu" if is_kokoro_model(target_model) else "npu")
 
         is_kokoro = is_kokoro_model(target_model)
         tts = get_tts_engine(model_id=target_model, device=target_device)
@@ -1814,7 +1839,7 @@ async def api_stt_transcribe(
         else:
             raise HTTPException(status_code=400, detail="Nessun flusso audio inviato.")
 
-        stt = WhisperSTT.get_instance()
+        stt = get_stt_engine()
         state.is_transcribing = True
         try:
             res = await asyncio.to_thread(stt.transcribe, content, language=language or "auto")
@@ -1830,9 +1855,8 @@ async def api_stt_transcribe(
 # Real-Time WebSocket Streaming STT Engine with Voice Activity Detection (VAD) & Continuous Sentence Segmentation
 async def handle_stt_stream_connection(websocket: WebSocket):
     await websocket.accept()
-    from runtime.py.whisper_stt import WhisperSTT
-    stt = WhisperSTT.get_instance()
-    
+    stt = get_stt_engine()
+
     stream_language = "auto"
     utterance_buffer = bytearray()
     
@@ -1984,9 +2008,9 @@ async def handle_tts_stream_connection(websocket: WebSocket):
     tts_slot = state.slots.get("tts")
     is_slot_loaded = tts_slot and tts_slot.is_loaded
 
-    model_name = (tts_slot.model if is_slot_loaded else None) or state.active_model or "audio8-0.1b"
+    model_name = (tts_slot.model if is_slot_loaded else None) or tts_slot.model or "audio8-0.1b"
     is_kokoro = is_kokoro_model(model_name)
-    device_name = (tts_slot.device if is_slot_loaded else None) or state.device or ("cpu" if is_kokoro else "npu")
+    device_name = (tts_slot.device if is_slot_loaded else None) or tts_slot.device or ("cpu" if is_kokoro else "npu")
     voice = "if_sara" if is_kokoro else "valeria"
     sample_rate = 24000 if is_kokoro else 44100
     format_type = "pcm16"
@@ -2102,9 +2126,9 @@ async def handle_tts_stream_connection(websocket: WebSocket):
                         tts_slot = state.slots.get("tts")
                         is_slot_loaded = tts_slot and tts_slot.is_loaded
 
-                        model_name = payload.get("model", (tts_slot.model if is_slot_loaded else None) or state.active_model or "audio8-0.1b")
+                        model_name = payload.get("model", (tts_slot.model if is_slot_loaded else None) or tts_slot.model or "audio8-0.1b")
                         is_kokoro = is_kokoro_model(model_name)
-                        default_dev = (tts_slot.device if is_slot_loaded else None) or state.device or ("cpu" if is_kokoro else "npu")
+                        default_dev = (tts_slot.device if is_slot_loaded else None) or tts_slot.device or ("cpu" if is_kokoro else "npu")
                         device_name = payload.get("device", default_dev)
                         voice = payload.get("voice", "if_sara" if is_kokoro else "valeria")
                         default_sr = 24000 if is_kokoro else 44100
@@ -2707,53 +2731,77 @@ async def get_kernels_status():
         }
     return result
 
+class KernelBuildJob:
+    """Build dei kernel come lavoro separato: prima riusava state.process, cioè il processo dello slot LLM,
+    sovrascrivendo stato e processo dello slot."""
+
+    def __init__(self):
+        self.process: Optional[subprocess.Popen] = None
+        self.model: str = ""
+        self.device: str = ""
+        self.status: str = "idle"  # idle | running | done | failed
+        self.returncode: Optional[int] = None
+        self.started: float = 0.0
+        self.finished: float = 0.0
+
+    def running(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {"status": self.status, "model": self.model, "device": self.device, "returncode": self.returncode,
+                "started": self.started, "finished": self.finished}
+
+
+kernel_build = KernelBuildJob()
+
+
 @app.post("/api/control/build-kernels")
 async def control_build_kernels(req: BuildKernelsRequest):
-    model = req.model or state.active_model
-    if state.process and state.process.poll() is None:
-        stop_inference_server()
+    if kernel_build.running():
+        raise HTTPException(status_code=409, detail=f"Build dei kernel già in corso per {kernel_build.model}")
+    model = req.model or state.slots["llm"].model
+    device = req.device or "npu"
+    llm = state.slots["llm"]
+    if llm.process and llm.process.poll() is None and llm.device == device:
+        # il build usa lo stesso dispositivo dello slot LLM: lo si ferma, ma come slot (non sovrascrivendone lo stato)
+        stop_slot("llm")
 
     alveare_bin = ROOT_DIR / "alveare"
-    cmd = [str(alveare_bin), "build-kernels", model, "--device", req.device or "npu"]
+    cmd = [str(alveare_bin), "build-kernels", model, "--device", device]
     if req.no_gemm:
         cmd.append("--no-gemm")
     if req.max_batch and req.max_batch != 16:
         cmd.extend(["--max-batch", str(req.max_batch)])
 
     append_log(f"Starting kernel compilation: {' '.join(cmd)}")
-    state.status = "building_kernels"
-
     try:
-        state.process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            cwd=str(ROOT_DIR),
-            env=os.environ.copy()
-        )
-        state.start_time = time.time()
-
-        def log_reader():
-            if not state.process or not state.process.stdout:
-                return
-            for line in iter(state.process.stdout.readline, ''):
-                if line:
-                    append_log(line.strip())
-            state.status = "stopped"
-            append_log("Kernel compilation completed.")
-
-        import threading
-        t = threading.Thread(target=log_reader, daemon=True)
-        t.start()
-
-        return {"status": "ok", "message": f"Building kernels for model {model}"}
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                cwd=str(ROOT_DIR), env=os.environ.copy(), start_new_session=True)
     except Exception as e:
-        state.status = "error"
-        state.last_error = str(e)
+        kernel_build.status = "failed"
         append_log(f"Failed to start kernel build: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+    kernel_build.process, kernel_build.model, kernel_build.device = proc, model, device
+    kernel_build.status, kernel_build.returncode = "running", None
+    kernel_build.started, kernel_build.finished = time.time(), 0.0
+
+    def log_reader():
+        for line in iter(proc.stdout.readline, ''):
+            if line:
+                append_log(line.strip())
+        rc = proc.wait()
+        kernel_build.returncode, kernel_build.finished = rc, time.time()
+        kernel_build.status = "done" if rc == 0 else "failed"
+        append_log(f"Kernel compilation {'completed' if rc == 0 else f'FAILED (exit {rc})'}.")
+
+    threading.Thread(target=log_reader, daemon=True).start()
+    return {"status": "ok", "message": f"Building kernels for model {model}", "build": kernel_build.as_dict()}
+
+
+@app.get("/api/control/build-kernels")
+async def control_build_kernels_status():
+    return kernel_build.as_dict()
+
 
 @app.get("/api/config")
 async def get_config():

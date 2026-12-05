@@ -241,6 +241,29 @@ def run_setup(
             "config": {"model_type": "whisper", "task": "speech-to-text", "hf_model_id": hf_model_id}
         }
 
+    if arch_or_quantizer == "kokoro" or "kokoro" in alias.lower():
+        hf_model_id = url_or_repo if (url_or_repo and "/" in url_or_repo) else "hexgrad/Kokoro-82M"
+        log_progress("download", 30.0, f"Downloading and validating {hf_model_id} text-to-speech model...")
+        from runtime.py.kokoro_tts import KokoroTTS
+        tts = KokoroTTS.get_instance(model_id=hf_model_id, device="cpu")
+        tts._ensure_loaded()
+        model_out_dir = ROOT_DIR / f"quantized_weights_{alias}"
+        model_out_dir.mkdir(parents=True, exist_ok=True)
+        cfg = {
+            "model_type": "kokoro",
+            "architecture": "kokoro",
+            "task": "text-to-speech",
+            "name": "Kokoro 82M TTS",
+            "hf_model_id": hf_model_id,
+            "supported_devices": ["cpu", "gpu"],
+            "default_device": "cpu",
+        }
+        with open(model_out_dir / "config.json", "w") as cf:
+            json.dump(cfg, cf, indent=2)
+        log_progress("complete", 100.0, f"{hf_model_id} TTS successfully initialized and ready!")
+        return {"status": "success", "alias": alias, "weights_dir": str(model_out_dir),
+                "kernels_dir": str(ROOT_DIR / "kernels" / "build"), "config": cfg}
+
     is_tts = (
         arch_or_quantizer in ("audio8", "tts", "text-to-speech") or
         alias.startswith("audio8") or

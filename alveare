@@ -227,6 +227,12 @@ EOF
 #   3. a generated name <n> -> $ROOT/quantized_weights_<n> (from `alveare quantize ... <n>`)
 resolve_weights_dir() {
   local model="$1"
+  # una cartella col nome esatto del modello vince sempre sugli alias generici
+  # (prima qwen3.5-9b / qwen3.6-27b / qwen2.5-coder-14b finivano su quantized_weights_qwen)
+  if [ -n "$model" ] && [ -d "$ROOT/quantized_weights_$model" ]; then
+    echo "$ROOT/quantized_weights_$model"
+    return
+  fi
   case "$model" in
     gemma4-e4b|e4b|gemma4-4b|4b)   echo "$ROOT/quantized_weights_gemma4-e4b" ;;
     gemma4|gemma-4-12b|gemma4-12b) echo "$ROOT/quantized_weights_gemma4" ;;
