@@ -106,6 +106,8 @@ COMMANDS:
     serve <model> [opts]  Start the OpenAI-compatible HTTP server for a model.
     start [opts]          Start the Web UI & Control Center dashboard (port 8080/8443).
     certs                 Generate or verify self-signed SSL certs for HTTPS (certs/).
+    pair [--admin]        Generate a one-time code to pair a phone/browser/app (token auth).
+    tokens [revoke ID]    List or revoke paired devices.
     live [opts]           Start the full-duplex Live voice-to-voice interactive session.
     chat [opts]           Minimal terminal chat against a running server.
     test                  Run the integration test suite (starts server and chat).
@@ -784,6 +786,7 @@ main() {
     serve)        cmd_serve "$@" ;;
     start)        cmd_start "$@" ;;
     certs)        cmd_certs "$@" ;;
+    pair|tokens)  exec "${ALVEARE_PYTHON:-python3}" "$ROOT/tools/alveare_auth.py" "$cmd" "$@" ;;
     live)         cmd_live "$@" ;;
     chat)         cmd_chat "$@" ;;
     test)         cmd_test "$@" ;;

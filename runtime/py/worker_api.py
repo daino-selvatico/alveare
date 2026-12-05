@@ -18,23 +18,16 @@ LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
 def require_local(request: Request) -> None:
-    """La delega modifica repository e lancia comandi: finché alveare non ha autenticazione
-    (piano 1.0, fase 0) è accessibile solo da questa macchina, anche se il server ascolta su 0.0.0.0."""
+    """Delega e gestione dell'operaio: solo admin (da localhost, o dalla LAN con token admin).
+
+    Il ruolo lo mette AuthMiddleware in scope["state"]; senza middleware (app di test) vale solo il loopback."""
+    role = (request.scope.get("state") or {}).get("alveare_role")
+    if role == "admin":
+        return
     host = request.client.host if request.client else ""
-    if host not in LOOPBACK:
-        raise HTTPException(403, "delega e gestione dell'operaio sono permesse solo da localhost")
-
-
-class WorkerStartRequest(BaseModel):
-    profile: Optional[str] = None
-
-
-class DelegateRequest(BaseModel):
-    task: str
-    repo: str
-    allowed_commands: Optional[List[str]] = None
-    max_turns: int = 30
-    wait_s: float = 0  # >0: attende fino a tanto la fine del lavoro prima di rispondere
+    if role is None and host in LOOPBACK:
+        return
+    raise HTTPException(403, "delega e gestione dell'operaio sono riservate agli admin (localhost o token admin)")
 
 
 class WorkerService:

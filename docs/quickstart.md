@@ -60,7 +60,7 @@ Start the Python control server and React Web UI dashboard:
 
 Open your browser and navigate to:
 ```text
-http://127.0.0.1:8000
+http://127.0.0.1:8080        (https://127.0.0.1:8443 con --ssl)
 ```
 
 ---
@@ -68,7 +68,7 @@ http://127.0.0.1:8000
 ## 📦 Step 4: Pick or Add a Model
 
 ### Option A: In-Browser 1-Click Setup (Recommended)
-1. In the Web UI at `http://127.0.0.1:8000`, click **"Aggiungi Modello"**.
+1. In the Web UI at `http://127.0.0.1:8080`, click **"Aggiungi Modello"**.
 2. Pick a model from the supported preset list:
    - **Gemma 4 E4B Edge 4B** (`gemma4-e4b`, default LLM)
    - **Gemma 4 12B Instruct** (`gemma4`)
@@ -91,7 +91,7 @@ You can also run setup from the terminal:
 Once installed, select your model and start chatting through any of these interfaces:
 
 ### 1. React Web UI Playground
-Go to `http://127.0.0.1:8000`:
+Go to `http://127.0.0.1:8080`:
 - **Real-time Streaming Chat**: Supports markdown rendering, code blocks, and conversation history.
 - **Multimodal File Upload**: Drag and drop images, audio, or document files (PDF/TXT/JSON) into the chat.
 - **Generation Settings**: Adjust system prompt, temperature, top-p, top-k, max tokens, and thinking toggle in the side panel.
@@ -105,12 +105,12 @@ In a separate terminal window:
 ```
 
 ### 3. OpenAI Python SDK / REST API
-Connect standard client libraries to `http://127.0.0.1:8000/v1`:
+Connect standard client libraries to `http://127.0.0.1:8080/v1`:
 
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="not-needed")
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="not-needed")
 
 response = client.chat.completions.create(
     model="gemma4",

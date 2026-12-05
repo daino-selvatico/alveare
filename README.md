@@ -16,7 +16,7 @@ Alveare runs large language models on the AMD Ryzen AI NPU with a **100% open-so
 - **⚡ Tri-Hardware Concurrent Serving**: Run independent models across GPU, NPU, and CPU simultaneously without thrashing or context switching (e.g. LLM Chat on GPU + Whisper STT on NPU + Audio8 TTS on CPU).
 - **🎙️ Full-Duplex "Live" Voice-to-Voice Studio**: Natural conversational experience with real-time VAD, streaming Whisper transcription, token-chunked neural TTS, sub-second TTFA, and instant user barge-in interruption. Available via Web UI Live Studio, WebSocket (`/ws/live`), and CLI (`./alveare live`).
 - **🚀 Native C++ Inference Server (`alveare_runtime`)**: Zero Python overhead in the execution loop. Direct XRT NPU device management, Vulkan GPU backend, AVX-512 CPU backend, fused FFN kernels, native KV caching, and multi-core GEMV.
-- **🖥️ Modern React Web UI Dashboard**: A sleek, real-time control center at `http://127.0.0.1:8000`. Monitors NPU telemetry, streams server logs live, manages model lifecycle, and provides an interactive chat playground.
+- **🖥️ Modern React Web UI Dashboard**: A sleek, real-time control center at `http://127.0.0.1:8080` (`https://127.0.0.1:8443` with SSL). Monitors NPU telemetry, streams server logs live, manages model lifecycle, and provides an interactive chat playground.
 - **⚡ In-Browser & Automated 1-Click Model Setup**: "Aggiungi Modello" modal enables 1-click GGUF downloading and quantization from Hugging Face for Gemma-4 12B, Gemma-4 E4B, Gemma-3 1B, and Llama 3.2 1B.
 - **💬 Rich Chat Experience**: Real-time token streaming with Markdown & code highlighting, persistent multi-turn conversation sessions (sidebar history manager), multimodal file upload (PDF/text/image/audio parsing), and dark/light theme toggle.
 - **🎛️ Advanced Sampling Controls**: Full control over `temperature` (0.0 to 2.0 with greedy decoding at 0.0), `top_p` (nucleus sampling), `top_k`, `max_tokens`, `max_context_length`, system prompt customization, and `enable_thinking` toggle for reasoning models.
@@ -67,7 +67,7 @@ Alveare runs large language models on the AMD Ryzen AI NPU with a **100% open-so
 ```bash
 ./alveare start
 ```
-Open `http://127.0.0.1:8000` in your browser.
+Open `http://127.0.0.1:8080` in your browser (or `https://127.0.0.1:8443` with `--ssl`).
 
 ### 4. Pick or Add a Model
 Click **"Aggiungi Modello"** in the Web UI to download and quantize **Gemma 4 12B**, **Gemma 4 E4B**, **Kokoro 82M**, or **Whisper Large** directly from Hugging Face in one click.
@@ -125,7 +125,7 @@ Alveare's API server is a drop-in replacement for OpenAI endpoints.
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="not-needed")
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="not-needed")
 
 response = client.chat.completions.create(
     model="gemma4",
@@ -148,7 +148,7 @@ print()
 ### Streaming via `curl`
 
 ```bash
-curl http://127.0.0.1:8000/v1/chat/completions \
+curl http://127.0.0.1:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "gemma4-e4b",

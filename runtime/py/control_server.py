@@ -168,11 +168,47 @@ def parse_file_upload(file_name: str, content: bytes, mime_type: Optional[str] =
         "metadata": metadata
     }
 
-# Enable CORS for local dev (e.g. Vite on port 5173)
+# --- Autenticazione (docs/ROADMAP_1.0.md §4.3, runtime/py/auth.py) -------------------------------------
+from runtime.py.auth import AuthMiddleware, TokenStore
+from runtime.py.auth_api import create_auth_router
+
+_token_store: Optional[TokenStore] = None
+RUNTIME_INFO: Dict[str, Any] = {"scheme": "http", "port": 8080, "cert_file": None}
+
+
+def get_token_store() -> TokenStore:
+    global _token_store
+    if _token_store is None:
+        _token_store = TokenStore()
+    return _token_store
+
+
+def get_auth_mode() -> str:
+    mode = os.getenv("ALVEARE_AUTH_MODE") or (load_config().get("auth") or {}).get("mode") or "admin-only"
+    return mode if mode in ("admin-only", "strict") else "strict"  # valore sconosciuto -> il più sicuro
+
+
+app.include_router(create_auth_router(get_token_store, lambda: RUNTIME_INFO["cert_file"],
+                                      lambda: RUNTIME_INFO["port"], lambda: RUNTIME_INFO["scheme"]))
+# Ordine: l'ultimo middleware aggiunto è il più esterno. CORS fuori, così le risposte di errore
+# dell'autenticazione hanno comunque gli header CORS per la UI di sviluppo.
+app.add_middleware(AuthMiddleware, store_getter=lambda: get_token_store(), mode_getter=lambda: get_auth_mode())
+
+# CORS: la UI è servita dallo stesso server (stessa origine, CORS non serve). Cross-origin solo per lo
+# sviluppo locale (Vite su localhost) e per origini aggiunte in config "auth.cors_origins".
+# Niente credenziali via cookie: i token viaggiano in header.
+def _cors_origins() -> List[str]:
+    try:
+        return list((json.loads(CONFIG_FILE.read_text()).get("auth") or {}).get("cors_origins", []))
+    except Exception:
+        return []
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins(),
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -3001,12 +3037,13 @@ def ensure_ssl_certs(cert_path: Optional[Any] = None, key_path: Optional[Any] = 
     key_file.parent.mkdir(parents=True, exist_ok=True)
 
     # Collect Subject Alternative Names (SAN) for localhost, loopback, LAN IP and wildcard
-    sans = {"DNS:localhost", "IP:127.0.0.1", "IP:192.168.132.197", "IP:0.0.0.0"}
+    sans = {"DNS:localhost", "IP:127.0.0.1"}
     try:
         import socket
         hostname = socket.gethostname()
         if hostname:
             sans.add(f"DNS:{hostname}")
+            sans.add(f"DNS:{hostname}.local")
         ip_cmd = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5)
         if ip_cmd.returncode == 0:
             for ip in ip_cmd.stdout.strip().split():
@@ -3021,7 +3058,7 @@ def ensure_ssl_certs(cert_path: Optional[Any] = None, key_path: Optional[Any] = 
         "openssl", "req", "-x509", "-newkey", "rsa:2048",
         "-keyout", str(key_file),
         "-out", str(cert_file),
-        "-days", "365",
+        "-days", "3650",  # i client fissano l'impronta: un rinnovo annuale obbligherebbe a ri-abbinarli
         "-nodes",
         "-subj", "/CN=Alveare",
         "-addext", f"subjectAltName={san_str}"
@@ -3069,6 +3106,8 @@ if __name__ == "__main__":
     if use_ssl and port == 8080 and "ALVEARE_CONTROL_PORT" not in os.environ:
         port = args.ssl_port
 
+    RUNTIME_INFO.update(scheme="https" if (use_ssl and cert_file) else "http", port=port, cert_file=cert_file)
+    print(f"[Alveare Control Server] Autenticazione: modalità {get_auth_mode()}")
     if use_ssl and cert_file and key_file:
         print(f"[Alveare Control Server] Listening on https://{host}:{port} (SSL enabled)")
         print(f"  Cert: {cert_file}")

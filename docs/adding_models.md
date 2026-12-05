@@ -27,7 +27,7 @@ The easiest way to install a model is using the interactive React Web UI dashboa
    ```bash
    ./alveare serve
    ```
-2. Open `http://127.0.0.1:8000` in your browser.
+2. Open `http://127.0.0.1:8080` in your browser (or `https://127.0.0.1:8443` with `--ssl`).
 3. Click **"Aggiungi Modello"** in the top navigation bar.
 4. Select a supported preset (e.g. **Gemma 4 12B**, **Gemma 4 E4B**, or **Gemma 3 1B**), or select **Custom** to specify a custom Hugging Face GGUF repository or local `.gguf` file path.
 5. Click **"Installa"**.

@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import runtime.py.control_server as cs  # noqa: E402
 
-client = TestClient(cs.app)
+client = TestClient(cs.app, client=("127.0.0.1", 50000))  # da localhost: admin
 
 
 @pytest.fixture(autouse=True)

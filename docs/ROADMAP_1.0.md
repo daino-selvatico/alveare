@@ -169,6 +169,7 @@ Taglie relative: **S** = qualche giorno, **M** = una-due settimane, **L** = più
 agenti. Ogni fase si chiude con test verdi, documentazione aggiornata e un tag `v1.0.0-alpha.N`.
 
 ### Fase 0: Sicurezza e igiene (S)
+> **Stato (2026-12-05)**: fatta nella PR `v1/fase0`: token, abbinamento, ruoli, modalità admin-only/strict, CORS, SAN, bug 1–4 e 7 con test, pulizia, porte nei documenti. Restano per le fasi successive: abbinamento via QR nella UI (fase 3) e in Android con pinning (fase 4), e il passaggio a `strict` come default (1.0).
 - Token, abbinamento minimo (anche senza QR all'inizio), ruoli admin e lettura; CORS ristretto; SAN dinamico.
 - Correzione dei bug 1–4 e 7 della sezione 3.2, ognuno con test di regressione.
 - Rimozione del codice morto (`App.css`, `_isSttActive`, template Vite); README e documentazione allineati
