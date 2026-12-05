@@ -94,10 +94,12 @@ def _arch_for(alias: str, cfg: Dict) -> str:
 
 class Catalog:
     def __init__(self, root: Path, gguf_dirs: Iterable[Path] = (), supported: Optional[List[Dict]] = None,
-                 size_ttl_s: float = 300.0):
+                 size_ttl_s: float = 300.0, llama_binaries: Optional[Dict[str, str]] = None):
         self.root = Path(root)
         self.gguf_dirs = [Path(p).expanduser() for p in gguf_dirs]
         self.supported = supported or []
+        # tipo di dispositivo -> llama-server compilato per quel backend (la build dell'operaio è CUDA)
+        self.llama_binaries = {k: Path(v).expanduser() for k, v in (llama_binaries or {}).items()}
         self.size_ttl_s = size_ttl_s
         self._sizes: Dict[str, tuple] = {}  # path -> (t, mtime, mb)
 
@@ -192,6 +194,12 @@ class Catalog:
                 missing.append(f"nessun kernel NPU compilato per '{model.id}' (./alveare build-kernels {model.id})")
             if kind == "igpu" and not list((self.root / "kernels" / "gpu").glob("*.spv")):
                 missing.append("shader Vulkan non compilati (tools/build_gpu_shaders.py)")
+        if model.engine == "llama.cpp":
+            b = self.llama_binaries.get(kind)
+            if b is None:
+                missing.append(f"nessun llama-server per {kind} configurato (catalog.llama_binaries.{kind})")
+            elif not b.exists():
+                missing.append(f"llama-server per {kind} non trovato: {b}")
         if model.engine == "whisper" and kind == "npu" and self.npu_manifest(model) is None:
             missing.append(f"nessun kernel NPU per '{model.id}'")
         return missing

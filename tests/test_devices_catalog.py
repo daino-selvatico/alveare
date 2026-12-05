@@ -178,8 +178,10 @@ def make_repo(tmp: Path):
     with open(gg / "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", "wb") as f:
         f.truncate(22 * 2**30)  # sparso
     (gg / "mmproj-x.gguf").write_text("")
+    (tmp / "llama-server").write_text("")
     return Catalog(tmp, gguf_dirs=[gg], supported=[{"id": "whisper-base", "arch": "whisper"},
-                                                    {"id": "audio8-0.6b", "arch": "audio8"}])
+                                                    {"id": "audio8-0.6b", "arch": "audio8"}],
+                   llama_binaries={"cuda": str(tmp / "llama-server")})
 
 
 def _pl(cat, mid):
@@ -226,6 +228,8 @@ def test_llamacpp_counts_ram_for_offloaded_weights(tmp_path):
     assert p["cuda0"].possible and p["cuda0"].default
     assert p["cuda0"].memory_free_mb == 30000 and 12000 < p["cuda0"].memory_needed_mb < 14000  # 22 GB - ~11 GB VRAM + 2
     assert not p["cpu"].possible and not p["npu0"].possible
+    # la build dell'operaio è CUDA: sull'iGPU serve un llama-server Vulkan configurato
+    assert not p["igpu0"].possible and "catalog.llama_binaries.igpu" in p["igpu0"].reasons[0]
 
 
 def test_insufficient_memory_and_broken_device(tmp_path):
