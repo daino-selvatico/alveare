@@ -177,6 +177,7 @@ agenti. Ogni fase si chiude con test verdi, documentazione aggiornata e un tag `
 - **Fatto quando**: dalla LAN senza token le azioni pericolose rispondono 401/403 (test); 5 bug coperti da test.
 
 ### Fase 1: Backend v1, il server che descrive (L)
+> **Stato**: divisa in 1a (dispositivi e catalogo in sola lettura, `docs/api-v1.md`), 1b (SlotManager ed engine, operaio compreso, compatibilità), 1c (job e `/ws/state`). 1a in PR.
 - `devices.py` (probe reali, compresa NVML), `catalog.py` (manifest per modello, generato dai `config.json`
   esistenti, con migrazione), `engines/` (alveare-native, llama.cpp, whisper, kokoro, audio8), `slots.py`
   (`SlotManager`), `jobs.py`, `events.py` (`/ws/state`).

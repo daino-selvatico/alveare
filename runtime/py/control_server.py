@@ -188,6 +188,29 @@ def get_auth_mode() -> str:
     return mode if mode in ("admin-only", "strict") else "strict"  # valore sconosciuto -> il più sicuro
 
 
+# --- API v1 in sola lettura: dispositivi e catalogo (fase 1a) ----------------------------------------
+from runtime.py.api_v1 import create_v1_router
+from runtime.py.catalog import Catalog
+from runtime.py.devices import default_probe
+
+_catalog: Optional[Catalog] = None
+
+
+def get_catalog() -> Catalog:
+    global _catalog
+    if _catalog is None:
+        from tools.setup_model import SUPPORTED_MODELS as _SM
+        cfg = {}
+        try:
+            cfg = json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
+        except Exception:
+            pass
+        gguf_dirs = (cfg.get("catalog") or {}).get("gguf_dirs") or [str(Path.home() / "models" / "llm")]
+        _catalog = Catalog(ROOT_DIR, gguf_dirs=gguf_dirs, supported=_SM)
+    return _catalog
+
+
+app.include_router(create_v1_router(default_probe, get_catalog))
 app.include_router(create_auth_router(get_token_store, lambda: RUNTIME_INFO["cert_file"],
                                       lambda: RUNTIME_INFO["port"], lambda: RUNTIME_INFO["scheme"]))
 # Ordine: l'ultimo middleware aggiunto è il più esterno. CORS fuori, così le risposte di errore
@@ -376,7 +399,7 @@ class HardwareTelemetryTracker:
         self.gpu_present: bool = False
         self.gpu_vram_used_mb: float = 0.0
         self.gpu_vram_total_mb: float = 0.0
-        self.gpu_name: str = "AMD Radeon 890M"
+        self.gpu_name: str = "GPU integrata"  # sostituito dal nome rilevato (runtime/py/devices.py)
         self.last_cpu_total: float = 0.0
         self.last_cpu_idle: float = 0.0
         self.last_npu_subs: int = 0
@@ -413,68 +436,23 @@ class HardwareTelemetryTracker:
                 except Exception:
                     pass
 
-                # 2. Real NPU Telemetry
-                now = time.time()
-                dt = max(0.5, now - self.last_npu_time)
-                out_file = '/tmp/aie_telemetry.json'
+                # 2-3. NPU e iGPU dal modulo devices (misure vere; prima la % NPU era stimata dai tok/s,
+                # o fissa a 92,4 durante le trascrizioni, e la GPU era "la prima card*")
                 try:
-                    subprocess.run(
-                        ['xrt-smi', 'examine', '-r', 'aie-partitions', '-f', 'JSON', '-o', out_file],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=2
-                    )
-                    if os.path.exists(out_file):
-                        with open(out_file, 'r') as f:
-                            data = json.load(f)
-                        devices = data.get('devices', [])
-                        if devices:
-                            partitions = devices[0].get('aie_partitions', {}).get('partitions', [])
-                            if partitions:
-                                p = partitions[0]
-                                self.npu_present = True
-                                self.npu_cols = int(p.get('num_cols', 8))
-                                hw_contexts = p.get('hw_contexts', [])
-                                active_ctxs = [c for c in hw_contexts if c.get('status') == 'Active']
-                                self.npu_active_contexts = len(active_ctxs)
-                                total_subs = sum(int(c.get('command_submissions', 0)) for c in hw_contexts)
-                                total_comps = sum(int(c.get('command_completions', 0)) for c in hw_contexts)
-                                self.npu_submissions = total_subs
-                                self.npu_completions = total_comps
-
-                                d_subs = total_subs - self.last_npu_subs
-                                self.last_npu_subs = total_subs
-                                self.last_npu_time = now
-
-                                if state.is_loaded and (state.device == "npu" or state.slots["stt"].device == "npu"):
-                                    if getattr(state, "is_transcribing", False) or (now - getattr(state, "last_transcribe_time", 0.0) < 2.5):
-                                        self.npu_percent = 92.4
-                                    elif getattr(state, "tok_per_sec", 0.0) > 0:
-                                        self.npu_percent = round(min(98.0, 75.0 + state.tok_per_sec * 1.5), 1)
-                                    elif self.last_npu_subs > 0 and d_subs > 0:
-                                        rate = d_subs / dt
-                                        self.npu_percent = min(100.0, round(min(1.0, rate / 100.0) * 85.0 + 15.0, 1))
-                                    else:
-                                        self.npu_percent = 0.0
-                                else:
-                                    self.npu_percent = 0.0
-                except Exception:
-                    pass
-
-                # 3. Real GPU Telemetry (AMD Radeon 890M)
-                try:
-                    import glob
-                    busy_files = glob.glob("/sys/class/drm/card*/device/gpu_busy_percent")
-                    if busy_files:
-                        with open(busy_files[0], "r") as gf:
-                            self.gpu_percent = float(gf.read().strip())
-                        self.gpu_present = True
-                    vram_used_files = glob.glob("/sys/class/drm/card*/device/mem_info_vram_used")
-                    vram_total_files = glob.glob("/sys/class/drm/card*/device/mem_info_vram_total")
-                    if vram_used_files and vram_total_files:
-                        with open(vram_used_files[0], "r") as uf, open(vram_total_files[0], "r") as tf:
-                            self.gpu_vram_used_mb = round(float(uf.read().strip()) / (1024 * 1024), 1)
-                            self.gpu_vram_total_mb = round(float(tf.read().strip()) / (1024 * 1024), 1)
+                    probe = default_probe()
+                    npu = next(iter(probe.npus()), None)
+                    if npu is not None:
+                        self.npu_present = npu.status == "ok"
+                        self.npu_cols = int(npu.extra.get("columns") or self.npu_cols)
+                        self.npu_active_contexts = int(npu.extra.get("active_contexts") or 0)
+                        self.npu_percent = float(npu.utilization_percent or 0.0)
+                    igpu = next(iter(probe.igpus()), None)
+                    if igpu is not None:
+                        self.gpu_present = igpu.status == "ok"
+                        self.gpu_name = igpu.name or self.gpu_name
+                        self.gpu_percent = float(igpu.utilization_percent or 0.0)
+                        self.gpu_vram_used_mb = float(igpu.memory_used_mb or 0.0)
+                        self.gpu_vram_total_mb = float(igpu.memory_total_mb or 0.0)
                 except Exception:
                     pass
 
@@ -1213,7 +1191,7 @@ class ConfigUpdateRequest(BaseModel):
 
 @app.get("/api/version")
 def get_version_info():
-    return {"version": ALVEARE_VERSION, "api": "legacy", "api_v1": False}
+    return {"version": ALVEARE_VERSION, "api": "legacy+v1", "api_v1": True}
 
 
 @app.get("/api/status")

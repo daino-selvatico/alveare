@@ -1,0 +1,267 @@
+"""Fase 1a: rilevamento dispositivi (sysfs/procfs finti) e catalogo con regole di compatibilità."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from runtime.py.catalog import Catalog, legacy_device_kind  # noqa: E402
+from runtime.py.devices import DeviceProbe  # noqa: E402
+
+
+# --------------------------------------------------------------------------- finto hardware
+
+def _w(p: Path, text: str):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+
+
+class FakeRun:
+    def __init__(self):
+        self.smi = (0, "12282, 512, 7, 595.112.07, 41, 12.3\n", "")
+        self.completions = 0
+        self.names = {"0000:c5:00.0": "Strix [Radeon 880M / 890M]", "0000:03:00.0": "AD104 [GeForce RTX 4070 Ti]",
+                      "0000:01:00.0": "JHL6340 Thunderbolt 3 Bridge", "0000:c6:00.1": "Strix Neural Processing Unit"}
+        self.calls = []
+
+    def __call__(self, cmd, timeout=3.0):
+        self.calls.append(cmd[0])
+        if cmd[0] == "lspci":
+            n = self.names.get(cmd[-1], "")
+            return subprocess.CompletedProcess(cmd, 0, f'{cmd[-1]} "VGA" "Vendor" "{n}" -r00\n', "")
+        if cmd[0] == "nvidia-smi":
+            rc, out, err = self.smi
+            return subprocess.CompletedProcess(cmd, rc, out, err)
+        if cmd[0] == "xrt-smi":
+            data = {"devices": [{"aie_partitions": {"partitions": [
+                {"num_cols": 8, "hw_contexts": [{"status": "Active", "command_completions": self.completions}]}]}}]}
+            return subprocess.CompletedProcess(cmd, 0, "header\n" + json.dumps(data), "")
+        raise FileNotFoundError(cmd[0])
+
+
+def make_machine(tmp: Path, nvidia_driver="nvidia", nvidia_first=True):
+    sysd, proc, dev = tmp / "sys", tmp / "proc", tmp / "dev"
+    devs = sysd / "devices" / "pci0000:00"
+    drivers = sysd / "bus" / "pci" / "drivers"
+    bus = sysd / "bus" / "pci" / "devices"
+    bus.mkdir(parents=True)
+
+    def pci(path: Path, vendor, cls, driver=None, files=None):
+        _w(path / "vendor", vendor)
+        _w(path / "class", cls)
+        for k, v in (files or {}).items():
+            _w(path / k, v)
+        if driver:
+            (drivers / driver).mkdir(parents=True, exist_ok=True)
+            os.symlink(drivers / driver, path / "driver")
+        os.symlink(path, bus / path.name)
+
+    # eGPU NVIDIA dietro un bridge Thunderbolt Intel
+    bridge = devs / "0000:00:01.1" / "0000:01:00.0"
+    nv = bridge / "0000:03:00.0"
+    igpu = devs / "0000:c5:00.0"
+    order = [("nv",), ("ig",)] if nvidia_first else [("ig",), ("nv",)]
+    for (which,) in order:
+        if which == "nv":
+            pci(bridge, "0x8086", "0x060400")
+            pci(nv, "0x10de", "0x030000", nvidia_driver, {"current_link_speed": "8.0 GT/s PCIe", "current_link_width": "4"})
+        else:
+            pci(igpu, "0x1002", "0x038000", "amdgpu", {
+                "mem_info_vram_total": str(2 * 2**30), "mem_info_vram_used": str(1 * 2**30),
+                "mem_info_gtt_total": str(48 * 2**30), "mem_info_gtt_used": str(3 * 2**30), "gpu_busy_percent": "37"})
+    npu = devs / "0000:c6:00.1"
+    pci(npu, "0x1022", "0x118000", "amdxdna")
+    (sysd / "class" / "accel" / "accel0").mkdir(parents=True)
+    os.symlink(npu, sysd / "class" / "accel" / "accel0" / "device")
+    _w(dev / "accel" / "accel0", "")
+    _w(proc / "cpuinfo", "processor : 0\nmodel name : AMD Ryzen AI 9 HX 470\nflags : fpu avx2 avx512f\nprocessor : 1\n")
+    _w(proc / "stat", "cpu 100 0 100 800 0 0 0 0 0 0\n")
+    _w(proc / "meminfo", "MemTotal: 62914560 kB\nMemAvailable: 41943040 kB\nSwapTotal: 8388608 kB\nSwapFree: 6291456 kB\n")
+    _w(proc / "pressure" / "memory", "some avg10=1.25 avg60=0.50 avg300=0.10 total=1\nfull avg10=0.00\n")
+    run = FakeRun()
+    return DeviceProbe(sysfs=str(sysd), procfs=str(proc), devfs=str(dev), run=run, slow_interval_s=0), run, proc
+
+
+# --------------------------------------------------------------------------- dispositivi
+
+def test_ids_kinds_and_measures(tmp_path):
+    probe, run, proc = make_machine(tmp_path)
+    devs = {d.id: d for d in probe.snapshot()}
+    assert set(devs) == {"npu0", "igpu0", "cuda0", "cpu"}
+    ig, nv, cpu = devs["igpu0"], devs["cuda0"], devs["cpu"]
+    assert ig.name == "Strix [Radeon 880M / 890M]" and ig.utilization_percent == 37
+    assert ig.memory_total_mb == 50 * 1024 and ig.memory_used_mb == 4 * 1024 and "vulkan" in ig.backends
+    assert nv.status == "ok" and nv.memory_total_mb == 12282 and nv.memory_free_mb == 12282 - 512
+    assert nv.extra["connection"] == "thunderbolt" and nv.extra["pcie_width"] == "4"
+    assert cpu.memory_total_mb == 61440 and cpu.memory_free_mb == 40960 and "avx512" in cpu.backends
+    assert cpu.extra["memory_pressure_avg10"] == 1.25 and cpu.extra["swap_used_mb"] == 2048
+    assert cpu.utilization_percent is None  # serve una seconda lettura
+    _w(proc / "stat", "cpu 200 0 200 900 0 0 0 0 0 0\n")  # +200 occupato, +100 idle
+    assert next(d for d in probe.snapshot() if d.id == "cpu").utilization_percent == pytest.approx(66.7)
+
+
+def test_ids_do_not_depend_on_card_order(tmp_path):
+    a, _, _ = make_machine(tmp_path / "a", nvidia_first=True)
+    b, _, _ = make_machine(tmp_path / "b", nvidia_first=False)
+    assert [d.id for d in a.snapshot()] == [d.id for d in b.snapshot()] == ["npu0", "igpu0", "cuda0", "cpu"]
+
+
+def test_nvidia_driver_mismatch_is_actionable(tmp_path):
+    probe, run, _ = make_machine(tmp_path)
+    run.smi = (18, "", "Failed to initialize NVML: Driver/library version mismatch\nNVML library version: 595.112\n")
+    nv = next(d for d in probe.snapshot() if d.id == "cuda0")
+    assert nv.status == "driver_error" and "riavvia" in nv.status_detail and nv.utilization_percent is None
+
+
+def test_nvidia_bound_to_vfio_is_unavailable(tmp_path):
+    probe, _, _ = make_machine(tmp_path, nvidia_driver="vfio-pci")
+    nv = next(d for d in probe.snapshot() if d.id == "cuda0")
+    assert nv.status == "unavailable" and "vfio-pci" in nv.status_detail and nv.backends == []
+
+
+def test_npu_activity_is_measured_not_invented(tmp_path):
+    probe, run, _ = make_machine(tmp_path)
+    npu = lambda: next(d for d in probe.snapshot() if d.id == "npu0")  # noqa: E731
+    first = npu()
+    assert first.status == "ok" and first.utilization_percent is None and first.extra["columns"] == 8
+    run.completions = 50
+    assert npu().utilization_percent == 100.0  # attività reale tra le due letture
+    vals = [npu().utilization_percent for _ in range(4)]  # nessun nuovo comando: scende
+    assert vals == sorted(vals, reverse=True) and vals[-1] < 20
+
+
+def test_slow_commands_are_cached(tmp_path):
+    probe, run, _ = make_machine(tmp_path)
+    probe.slow_interval_s = 60
+    for _ in range(5):
+        probe.snapshot()
+    assert run.calls.count("nvidia-smi") == 1 and run.calls.count("xrt-smi") == 1
+
+
+# --------------------------------------------------------------------------- catalogo
+
+DEVS = [
+    {"id": "npu0", "kind": "npu", "status": "ok", "memory_free_mb": None, "memory_kind": "system"},
+    {"id": "igpu0", "kind": "igpu", "status": "ok", "memory_free_mb": 40000, "memory_kind": "gtt+vram"},
+    {"id": "cuda0", "kind": "cuda", "status": "ok", "memory_free_mb": 11000, "memory_total_mb": 12282, "memory_kind": "vram"},
+    {"id": "cpu", "kind": "cpu", "status": "ok", "memory_free_mb": 30000, "memory_kind": "system"},
+]
+
+
+def make_repo(tmp: Path):
+    tmp.mkdir(parents=True, exist_ok=True)
+
+    def weights(alias, cfg=None, size=1024):
+        d = tmp / f"quantized_weights_{alias}"
+        d.mkdir()
+        (d / "w.bin").write_bytes(b"\0" * size)
+        if cfg is not None:
+            (d / "config.json").write_text(json.dumps(cfg))
+        return d
+    weights("gemma4-e4b", {"model_type": "gemma4-e4b", "name": "Gemma 4 E4B"}, 2 * 2**20)
+    weights("whisper-base", {"model_type": "whisper", "task": "speech-to-text"})
+    weights("kokoro-82m", {"model_type": "kokoro", "task": "text-to-speech"})
+    q = weights("qwen", {"model_type": "qwen"})
+    os.symlink(q, tmp / "quantized_weights_qwen3.6-27b")  # alias che punta agli stessi pesi
+    weights("gemma3")  # nascosto
+    (tmp / "runtime" / "cpp" / "build").mkdir(parents=True)
+    (tmp / "runtime" / "cpp" / "build" / "alveare_runtime").write_text("")
+    (tmp / "kernels" / "gpu").mkdir(parents=True)
+    (tmp / "kernels" / "gpu" / "gemv.spv").write_text("")
+    gg = tmp / "gguf"
+    gg.mkdir()
+    with open(gg / "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", "wb") as f:
+        f.truncate(22 * 2**30)  # sparso
+    (gg / "mmproj-x.gguf").write_text("")
+    return Catalog(tmp, gguf_dirs=[gg], supported=[{"id": "whisper-base", "arch": "whisper"},
+                                                    {"id": "audio8-0.6b", "arch": "audio8"}])
+
+
+def _pl(cat, mid):
+    return {p.device: p for p in cat.placements(cat.get(mid), DEVS)}
+
+
+def test_catalog_discovery(tmp_path):
+    cat = make_repo(tmp_path)
+    ms = {m.id: m for m in cat.models()}
+    assert set(ms) == {"gemma4-e4b", "whisper-base", "kokoro-82m", "qwen", "qwen3.6-35b-a3b-ud-q4-k-xl"}
+    assert ms["gemma4-e4b"].engine == "alveare" and ms["gemma4-e4b"].size_mb == 2.0
+    assert ms["whisper-base"].engine == "whisper" and ms["kokoro-82m"].task == "text-to-speech"
+    assert ms["qwen3.6-35b-a3b-ud-q4-k-xl"].engine == "llama.cpp" and ms["qwen3.6-35b-a3b-ud-q4-k-xl"].size_mb == 22528
+    inst = {r["id"]: r for r in cat.installable()}
+    assert inst["whisper-base"]["installed"] and not inst["audio8-0.6b"]["installed"]
+    assert inst["audio8-0.6b"]["device_kinds"] == ["npu", "cpu"]
+
+
+def test_alveare_npu_requires_kernels(tmp_path):
+    cat = make_repo(tmp_path)
+    p = _pl(cat, "gemma4-e4b")
+    assert not p["npu0"].possible and "build-kernels gemma4-e4b" in p["npu0"].reasons[0]
+    assert p["igpu0"].possible and p["igpu0"].default and p["cpu"].possible and not p["cuda0"].possible
+    m = tmp_path / "kernels" / "build" / "gemma4-e4b"
+    m.mkdir(parents=True)
+    (m / "manifest.json").write_text("{}")
+    p = _pl(cat, "gemma4-e4b")
+    assert p["npu0"].possible and p["npu0"].default and not p["igpu0"].default
+    assert p["npu0"].memory_free_mb == 30000  # la NPU usa la RAM di sistema
+
+
+def test_engine_device_rules(tmp_path):
+    cat = make_repo(tmp_path)
+    k = _pl(cat, "kokoro-82m")
+    assert [d for d, p in k.items() if p.possible] == ["cuda0", "cpu"] and k["cpu"].default
+    assert "non gira su npu" in k["npu0"].reasons[0]
+    w = _pl(cat, "whisper-base")
+    assert not w["npu0"].possible and w["cpu"].default  # niente kernel whisper NPU in questo repo finto
+
+
+def test_llamacpp_counts_ram_for_offloaded_weights(tmp_path):
+    cat = make_repo(tmp_path)
+    p = _pl(cat, "qwen3.6-35b-a3b-ud-q4-k-xl")
+    assert p["cuda0"].possible and p["cuda0"].default
+    assert p["cuda0"].memory_free_mb == 30000 and 12000 < p["cuda0"].memory_needed_mb < 14000  # 22 GB - ~11 GB VRAM + 2
+    assert not p["cpu"].possible and not p["npu0"].possible
+
+
+def test_insufficient_memory_and_broken_device(tmp_path):
+    cat = make_repo(tmp_path)
+    devs = [dict(d) for d in DEVS]
+    devs[3]["memory_free_mb"] = 500
+    devs[2]["status"], devs[2]["status_detail"] = "unavailable", "vfio-pci"
+    p = {x.device: x for x in cat.placements(cat.get("gemma4-e4b"), devs)}
+    assert not p["cpu"].possible and "memoria insufficiente" in p["cpu"].reasons[0]
+    k = {x.device: x for x in cat.placements(cat.get("kokoro-82m"), devs)}
+    assert not k["cuda0"].possible and "vfio-pci" in k["cuda0"].reasons[0]
+
+
+def test_legacy_gpu_meant_different_things():
+    assert legacy_device_kind("alveare", "gpu") == "igpu"
+    assert legacy_device_kind("whisper", "gpu") == "igpu"
+    assert legacy_device_kind("kokoro", "gpu") == "cuda"
+    assert legacy_device_kind("alveare", "npu") == "npu" and legacy_device_kind("alveare", "vulkan") == "igpu"
+
+
+# --------------------------------------------------------------------------- API
+
+def test_v1_endpoints(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALVEARE_PRELOAD_STT", "0")
+    from fastapi.testclient import TestClient
+    import runtime.py.control_server as cs
+    probe, _, _ = make_machine(tmp_path / "hw")
+    cat = make_repo(tmp_path / "repo")
+    monkeypatch.setattr(cs, "_catalog", cat)
+    import runtime.py.devices as devmod
+    monkeypatch.setattr(devmod, "_default", probe)
+    c = TestClient(cs.app, client=("127.0.0.1", 1))
+    assert [d["id"] for d in c.get("/api/v1/devices").json()] == ["npu0", "igpu0", "cuda0", "cpu"]
+    assert {m["id"] for m in c.get("/api/v1/models").json()} >= {"gemma4-e4b", "kokoro-82m"}
+    r = c.get("/api/v1/models/kokoro-82m/placements").json()
+    assert r["engine"] == "kokoro" and [p["device"] for p in r["placements"] if p["possible"]] == ["cuda0", "cpu"]
+    assert c.get("/api/v1/models/nope").status_code == 404
+    assert c.get("/api/v1/catalog").status_code == 200 and "alveare" in c.get("/api/v1/engines").json()
+    assert c.get("/api/version").json()["api_v1"] is True
