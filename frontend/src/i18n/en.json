@@ -237,7 +237,7 @@
   },
   "liveStudio": {
     "title": "Live Voice-to-Voice Studio",
-    "badge": "v3.0 Tri-Hardware Engine",
+    "badge": "v1.0 dev",
     "ultraFastBadge": "Optimized Live (Gemma 4 E4B)",
     "ultraFastRecommendation": "Recommended configuration: Gemma 4 E4B on GPU with Whisper Large and Kokoro for the best balance of responsiveness and accuracy without thinking delays.",
     "ultraFastToggleOn": "Recommended Mode (Gemma 4 E4B)",

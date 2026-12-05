@@ -34,7 +34,8 @@ from runtime.py.live_orchestrator import LiveSession
 
 CONFIG_FILE = ROOT_DIR / ".alveare_config.json"
 
-app = FastAPI(title="Alveare Control & Web UI Backend")
+from runtime.py.version import __version__ as ALVEARE_VERSION
+app = FastAPI(title="Alveare Control & Web UI Backend", version=ALVEARE_VERSION)
 
 # Operaio locale (llama.cpp su eGPU) + delega: istanziato alla prima richiesta, configurato da "worker" in .alveare_config.json
 from runtime.py.worker_api import WorkerService, create_worker_router, WORKER_MODEL_NAMES
@@ -1151,6 +1152,11 @@ class ConfigUpdateRequest(BaseModel):
     port: Optional[int] = None
     legacy: Optional[bool] = None
     offline: Optional[bool] = None
+
+@app.get("/api/version")
+def get_version_info():
+    return {"version": ALVEARE_VERSION, "api": "legacy", "api_v1": False}
+
 
 @app.get("/api/status")
 async def get_status():

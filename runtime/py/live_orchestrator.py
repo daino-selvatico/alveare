@@ -1,5 +1,5 @@
 """
-Alveare 3.0 Live Voice-to-Voice Orchestrator.
+Alveare Live Voice-to-Voice Orchestrator.
 
 Full-duplex real-time conversational engine:
 - Continuous audio streaming & Voice Activity Detection (VAD)

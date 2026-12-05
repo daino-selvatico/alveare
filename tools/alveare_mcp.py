@@ -19,6 +19,14 @@ import urllib.request
 URL = os.environ.get("ALVEARE_URL", "https://127.0.0.1:8443").rstrip("/")
 PROTOCOL = "2025-06-18"
 
+
+def _version():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        return "0.0.0-unknown"
+
 TOOLS = [
     {"name": "delegate",
      "description": ("Delega un compito di coding ben delimitato all'operaio LLM locale (Qwen3.6-35B su GPU locale, "
@@ -144,7 +152,7 @@ def main():
         if method == "initialize":
             reply(mid, {"protocolVersion": msg.get("params", {}).get("protocolVersion", PROTOCOL),
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "alveare", "version": "0.1.0"}})
+                        "serverInfo": {"name": "alveare", "version": _version()}})
         elif method == "tools/list":
             reply(mid, {"tools": TOOLS})
         elif method == "tools/call":
