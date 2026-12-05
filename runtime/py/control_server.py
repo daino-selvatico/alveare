@@ -21,6 +21,7 @@ import numpy as np
 from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form
 from fastapi.responses import JSONResponse, StreamingResponse, FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -191,6 +192,8 @@ def get_auth_mode() -> str:
 # --- API v1 in sola lettura: dispositivi e catalogo (fase 1a) ----------------------------------------
 from runtime.py.api_v1 import create_v1_router
 from runtime.py.catalog import Catalog
+from runtime.py.slots import SlotManager
+from runtime.py.worker_engine import WorkerConfig
 from runtime.py.devices import default_probe
 
 _catalog: Optional[Catalog] = None
@@ -205,12 +208,60 @@ def get_catalog() -> Catalog:
             cfg = json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
         except Exception:
             pass
-        gguf_dirs = (cfg.get("catalog") or {}).get("gguf_dirs") or [str(Path.home() / "models" / "llm")]
-        _catalog = Catalog(ROOT_DIR, gguf_dirs=gguf_dirs, supported=_SM)
+        cat_cfg = cfg.get("catalog") or {}
+        gguf_dirs = cat_cfg.get("gguf_dirs") or [str(Path.home() / "models" / "llm")]
+        # llama-server per tipo di dispositivo: di default quello dell'operaio (build CUDA)
+        binaries = cat_cfg.get("llama_binaries") or {"cuda": (cfg.get("worker") or {}).get("binary")
+                                                     or WorkerConfig().binary}
+        _catalog = Catalog(ROOT_DIR, gguf_dirs=gguf_dirs, supported=_SM, llama_binaries=binaries)
     return _catalog
 
 
-app.include_router(create_v1_router(default_probe, get_catalog))
+_slot_manager: Optional[SlotManager] = None
+
+
+def get_slot_manager() -> SlotManager:
+    """Gestore unico degli slot: lavora sugli stessi ModelSlot delle API vecchie (state.slots)."""
+    global _slot_manager
+    if _slot_manager is None:
+        _slot_manager = SlotManager(
+            slots=state.slots,
+            starters={
+                "llm": lambda ref, dev: start_llm_slot(model=ref, host="127.0.0.1",
+                                                       port=state.slots["llm"].port or 8000, device=dev),
+                "stt": lambda ref, dev: start_stt_slot(model=ref, device=dev),
+                "tts": lambda ref, dev: start_tts_slot(model=ref, device=dev),
+            },
+            stopper=lambda sid: stop_slot(sid),
+            worker_getter=get_worker_service,
+            catalog_getter=get_catalog,
+            devices_getter=lambda: [d.as_dict() for d in default_probe().snapshot()],
+            log=lambda m: append_log(m),
+        )
+    return _slot_manager
+
+
+def with_slot_lock(slot_id: str, fn, *args, **kwargs):
+    """Le API vecchie passano dallo stesso lock per slot del gestore v1 (niente avvii incrociati)."""
+    if slot_id == "all":
+        with with_all_locks():
+            return fn(*args, **kwargs)
+    with get_slot_manager().lock(slot_id):
+        return fn(*args, **kwargs)
+
+
+class with_all_locks:
+    def __enter__(self):
+        self._locks = [get_slot_manager().lock(s) for s in ("llm", "stt", "tts")]
+        for lk in self._locks:
+            lk.acquire()
+
+    def __exit__(self, *exc):
+        for lk in reversed(self._locks):
+            lk.release()
+
+
+app.include_router(create_v1_router(default_probe, get_catalog, lambda: get_slot_manager()))
 app.include_router(create_auth_router(get_token_store, lambda: RUNTIME_INFO["cert_file"],
                                       lambda: RUNTIME_INFO["port"], lambda: RUNTIME_INFO["scheme"]))
 # Ordine: l'ultimo middleware aggiunto è il più esterno. CORS fuori, così le risposte di errore
@@ -2285,36 +2336,26 @@ async def websocket_tts_api(websocket: WebSocket):
 @app.post("/api/control/start")
 async def control_start(req: StartRequest):
     model = req.model or state.active_model
-    success = start_inference_server(
-        model=model,
-        host=req.host or "127.0.0.1",
-        port=req.port or 8000,
-        device=req.device or "npu",
-        legacy=bool(req.legacy),
-        offline=bool(req.offline)
-    )
+    success = await run_in_threadpool(
+        _locked_start_inference, model, req.host or "127.0.0.1", req.port or 8000, req.device or "npu",
+        bool(req.legacy), bool(req.offline))
     if not success:
         raise HTTPException(status_code=500, detail=state.last_error or "Failed to start server")
     return {"status": "ok", "message": f"Server starting with model {model} on {req.device or 'npu'}"}
 
 @app.post("/api/control/stop")
 async def control_stop():
-    stop_inference_server()
+    await run_in_threadpool(with_slot_lock, "llm", stop_inference_server)
     return {"status": "ok", "message": "Server stopped"}
 
 @app.post("/api/control/restart")
 async def control_restart(req: StartRequest):
-    stop_inference_server()
+    await run_in_threadpool(with_slot_lock, "llm", stop_inference_server)
     await asyncio.sleep(1)
     model = req.model or state.active_model
-    success = start_inference_server(
-        model=model,
-        host=req.host or "127.0.0.1",
-        port=req.port or 8000,
-        device=req.device or "npu",
-        legacy=bool(req.legacy),
-        offline=bool(req.offline)
-    )
+    success = await run_in_threadpool(
+        _locked_start_inference, model, req.host or "127.0.0.1", req.port or 8000, req.device or "npu",
+        bool(req.legacy), bool(req.offline))
     if not success:
         raise HTTPException(status_code=500, detail=state.last_error or "Failed to restart server")
     return {"status": "ok", "message": f"Server restarted with model {model} on {req.device or 'npu'}"}
@@ -2387,66 +2428,64 @@ class LiveStartRequest(BaseModel):
 @app.post("/api/control/slot/start")
 async def control_slot_start(req: SlotControlRequest):
     slot_id = req.slot.lower()
-    if slot_id == "all":
-        llm_m = req.model or state.slots["llm"].model or "gemma4-e4b"
-        llm_d = req.device or state.slots["llm"].device or "gpu"
-        start_llm_slot(model=llm_m, host=req.host or "127.0.0.1", port=req.port or 8000, device=llm_d)
-
-        stt_m = state.slots["stt"].model or "openai/whisper-large-v3-turbo"
-        stt_d = state.slots["stt"].device or "cpu"
-        start_stt_slot(model=stt_m, device=stt_d)
-
-        tts_m = state.slots["tts"].model or "hexgrad/Kokoro-82M"
-        tts_d = state.slots["tts"].device or "cpu"
-        start_tts_slot(model=tts_m, device=tts_d)
-        return {"status": "ok", "message": "Tutti gli slot avviati con preset ottimale"}
-
-    if slot_id not in state.slots:
+    if slot_id != "all" and slot_id not in state.slots:
         raise HTTPException(status_code=400, detail=f"Slot '{slot_id}' sconosciuto.")
+    await run_in_threadpool(with_slot_lock, slot_id, _legacy_slot_start, slot_id, req)
+    if slot_id == "all":
+        return {"status": "ok", "message": "Tutti gli slot avviati con preset ottimale"}
+    return {"status": "ok", "message": f"Avvio slot '{slot_id}' richiesto", "slot": slot_id}
 
-    if slot_id == "llm":
+
+def _legacy_slot_start(slot_id: str, req: "SlotControlRequest") -> None:
+    if slot_id in ("all", "llm"):
         m = req.model or state.slots["llm"].model or "gemma4-e4b"
         d = req.device or state.slots["llm"].device or "gpu"
         start_llm_slot(model=m, host=req.host or "127.0.0.1", port=req.port or 8000, device=d)
-    elif slot_id == "stt":
-        m = req.model or state.slots["stt"].model or "openai/whisper-large-v3-turbo"
-        d = req.device or state.slots["stt"].device or "cpu"
+    if slot_id in ("all", "stt"):
+        m = (req.model if slot_id == "stt" else None) or state.slots["stt"].model or "openai/whisper-large-v3-turbo"
+        d = (req.device if slot_id == "stt" else None) or state.slots["stt"].device or "cpu"
         start_stt_slot(model=m, device=d)
-    elif slot_id == "tts":
-        m = req.model or state.slots["tts"].model or "hexgrad/Kokoro-82M"
-        d = req.device or state.slots["tts"].device or "cpu"
+    if slot_id in ("all", "tts"):
+        m = (req.model if slot_id == "tts" else None) or state.slots["tts"].model or "hexgrad/Kokoro-82M"
+        d = (req.device if slot_id == "tts" else None) or state.slots["tts"].device or "cpu"
         start_tts_slot(model=m, device=d)
 
-    return {"status": "ok", "message": f"Avvio slot '{slot_id}' richiesto", "slot": slot_id}
+
+def _locked_start_inference(model, host, port, device, legacy, offline) -> bool:
+    # start_inference_server smista anche modelli STT/TTS sui loro slot: si bloccano tutti
+    return with_slot_lock("all", start_inference_server, model=model, host=host, port=port, device=device,
+                          legacy=legacy, offline=offline)
 
 @app.post("/api/control/slot/stop")
 async def control_slot_stop(req: SlotControlRequest):
     slot_id = req.slot.lower()
     if slot_id == "all":
-        stop_slot("all")
+        await run_in_threadpool(with_slot_lock, "all", stop_slot, "all")
         return {"status": "ok", "message": "Tutti gli slot arrestati"}
     if slot_id not in state.slots:
         raise HTTPException(status_code=400, detail=f"Slot '{slot_id}' sconosciuto.")
-    stop_slot(slot_id)
+    await run_in_threadpool(with_slot_lock, slot_id, stop_slot, slot_id)
     return {"status": "ok", "message": f"Slot '{slot_id}' arrestato", "slot": slot_id}
 
 @app.post("/api/live/start")
 async def api_live_start(req: LiveStartRequest):
     llm_model = req.llm_model or "gemma4-e4b"
     llm_device = req.llm_device or "gpu"
-    start_llm_slot(model=llm_model, host="127.0.0.1", port=8000, device=llm_device)
-
     stt_model = req.stt_model or "openai/whisper-large-v3-turbo"
     stt_device = req.stt_device or "cpu"
-    start_stt_slot(model=stt_model, device=stt_device)
-
     tts_mode = (req.tts_mode or "server").lower()
     tts_model = req.tts_model or "hexgrad/Kokoro-82M"
     from runtime.py.tts_factory import is_kokoro_model
     is_kokoro = is_kokoro_model(tts_model)
     tts_device = req.tts_device or ("cpu" if is_kokoro else "npu")
-    if tts_mode == "server":
-        start_tts_slot(model=tts_model, device=tts_device)
+
+    def _start_all():
+        start_llm_slot(model=llm_model, host="127.0.0.1", port=8000, device=llm_device)
+        start_stt_slot(model=stt_model, device=stt_device)
+        if tts_mode == "server":
+            start_tts_slot(model=tts_model, device=tts_device)
+
+    await run_in_threadpool(with_slot_lock, "all", _start_all)
 
     default_voice = "if_sara" if is_kokoro else "valeria"
     chosen_voice = req.voice or default_voice
@@ -2471,9 +2510,7 @@ async def api_live_start(req: LiveStartRequest):
 
 @app.post("/api/live/stop")
 async def api_live_stop():
-    stop_slot("llm")
-    stop_slot("stt")
-    stop_slot("tts")
+    await run_in_threadpool(with_slot_lock, "all", stop_slot, "all")
     return {"status": "ok", "message": "Live engine arrestato"}
 
 @app.websocket("/ws/live")

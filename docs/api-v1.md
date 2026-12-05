@@ -59,6 +59,47 @@ Le regole vivono **solo** in `runtime/py/catalog.py` (`ENGINES`, `ARCH_ENGINE`, 
 | `audio8` | npu, cpu |
 | `llama.cpp` | cuda, igpu. Per cuda la memoria richiesta è la RAM per i pesi che non stanno in VRAM |
 
+## Slot: `GET /api/v1/slots`, `GET /api/v1/slots/{id}`
+
+Uno slot è il posto in cui gira un modello:
+
+| id | task | engine ammessi |
+|---|---|---|
+| `llm` | `text-generation` | `alveare` |
+| `stt` | `speech-to-text` | `whisper` |
+| `tts` | `text-to-speech` | `kokoro`, `audio8` |
+| `operaio` | `text-generation` | `llama.cpp` (il modello a cui delegare) |
+
+Campi: `status` (`stopped` | `starting` | `running` | `error`), `model` (id del catalogo, `null` se non
+riconosciuto), `model_ref` (quello scritto nello slot, es. l'id Hugging Face), `engine`, `device` (id v1),
+`progress`, `step`, `error`, `tok_per_sec`, `endpoint`, `busy` (operazione in corso), `extra` (per l'operaio:
+profilo, richieste servite, inattività).
+
+Lo stato è unico: le API vecchie, la modalità live e l'operaio (che si avvia alla prima richiesta e si scarica
+quando è inattivo) cambiano gli stessi slot che si leggono qui.
+
+### Caricare: `POST /api/v1/slots/{id}/load`
+
+Corpo: `{"model": "<id>", "device": "<id v1>"}`; `device` è facoltativo (si usa quello consigliato dal
+catalogo). Il modello si può indicare anche con l'id Hugging Face.
+
+- `202`: caricamento avviato, lo slot è in `starting`; si segue con `GET /api/v1/slots/{id}`.
+- `404`: slot, modello o dispositivo sconosciuto.
+- `409`: non si può, con i motivi in `reasons`. Casi: modello dell'engine sbagliato per lo slot; dispositivo non
+  compatibile, senza kernel o senza memoria (la memoria del modello che esce dallo slot viene contata come
+  libera); slot già in caricamento; operaio impegnato in una richiesta; GGUF senza profilo dell'operaio.
+
+### Scaricare: `POST /api/v1/slots/{id}/unload`
+
+Corpo facoltativo `{"force": true}`: serve solo per interrompere l'operaio mentre lavora.
+
+Accesso: lettura e slot `llm`/`stt`/`tts` con ruolo `user` (come `/api/control/slot/*`); caricare e scaricare
+l'`operaio` è riservato agli admin (come `/api/worker/start|stop`).
+
+L'operaio usa profili tarati su un GGUF preciso (`worker.model_path` e `worker.profiles` in
+`.alveare_config.json`): gli altri GGUF vengono rifiutati. llama.cpp sull'iGPU richiede un llama-server Vulkan
+indicato in `catalog.llama_binaries.igpu`; quello per CUDA è di default il binario dell'operaio.
+
 ## Altro
 - `GET /api/v1/catalog`: modelli installabili, con `engine`, `task`, `device_kinds` e `installed`.
 - `GET /api/v1/engines`: la tabella degli engine.
