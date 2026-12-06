@@ -166,7 +166,7 @@ def make_repo(tmp: Path):
     weights("gemma4-e4b", {"model_type": "gemma4-e4b", "name": "Gemma 4 E4B"}, 2 * 2**20)
     weights("whisper-base", {"model_type": "whisper", "task": "speech-to-text"})
     weights("kokoro-82m", {"model_type": "kokoro", "task": "text-to-speech"})
-    q = weights("qwen", {"model_type": "qwen"})
+    q = weights("qwen", {"model_type": "qwen", "num_hidden_layers": 48})
     os.symlink(q, tmp / "quantized_weights_qwen3.6-27b")  # alias che punta agli stessi pesi
     weights("gemma3")  # nascosto
     (tmp / "runtime" / "cpp" / "build").mkdir(parents=True)
@@ -248,6 +248,29 @@ def test_legacy_gpu_meant_different_things():
     assert legacy_device_kind("whisper", "gpu") == "igpu"
     assert legacy_device_kind("kokoro", "gpu") == "cuda"
     assert legacy_device_kind("alveare", "npu") == "npu" and legacy_device_kind("alveare", "vulkan") == "igpu"
+
+
+def test_legacy_start_plan_from_catalog(tmp_path):
+    """Le API vecchie: niente regole sul nome del modello, solo quelle del catalogo (fase 1d)."""
+    cat = make_repo(tmp_path)
+    # Qwen senza kernel NPU: si ripiega sulla iGPU spiegando il motivo (comportamento storico)
+    plan = cat.plan_legacy_start("qwen", "npu", DEVS)
+    assert plan.device == "gpu" and plan.error is None and "kernel" in plan.notes[0]
+    assert plan.layers == 48
+    # con i kernel la NPU resta
+    m = tmp_path / "kernels" / "build" / "qwen"
+    m.mkdir(parents=True)
+    (m / "manifest.json").write_text("{}")
+    plan = cat.plan_legacy_start("qwen", "npu", DEVS)
+    assert plan.device == "npu" and not plan.notes
+    # memoria insufficiente: avvio rifiutato con un motivo leggibile
+    devs = [dict(d) for d in DEVS]
+    devs[1]["memory_free_mb"] = 100
+    plan = cat.plan_legacy_start("gemma4-e4b", "gpu", devs)
+    assert plan.error and "memoria insufficiente" in plan.error and plan.device == "gpu"
+    # modello sconosciuto al catalogo: si passa così com'è, senza verifiche
+    plan = cat.plan_legacy_start("modello-da-scaricare", "NPU", DEVS)
+    assert plan.device == "npu" and plan.error is None and plan.layers is None
 
 
 # --------------------------------------------------------------------------- API

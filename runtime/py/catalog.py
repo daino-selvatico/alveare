@@ -148,9 +148,13 @@ class Catalog:
             size = self._dir_size_mb(real)
             if size < 1:
                 size = self._hf_cache_size_mb(cfg.get("hf_model_id"))
+            extra = {}
+            layers = cfg.get("num_hidden_layers") or (cfg.get("text_config") or {}).get("num_hidden_layers")
+            if isinstance(layers, int) and layers > 0:
+                extra["layers"] = layers
             out.append(Model(id=alias, name=cfg.get("name") or alias, task=cfg.get("task") or _TASK_OF_ENGINE[engine],
                              arch=arch, engine=engine, path=str(real), size_mb=size,
-                             description=cfg.get("description", ""), hf_model_id=cfg.get("hf_model_id")))
+                             description=cfg.get("description", ""), hf_model_id=cfg.get("hf_model_id"), extra=extra))
         for gdir in self.gguf_dirs:
             for f in sorted(gdir.glob("*.gguf")) if gdir.is_dir() else []:
                 if f.name.startswith(("mmproj", "mtp-")):
@@ -245,6 +249,46 @@ class Catalog:
                 first.default = True
                 break
         return out
+
+
+    def plan_legacy_start(self, model_id: str, legacy_device: str, devices: List[Dict]) -> "LegacyPlan":
+        """Le API vecchie (`/api/control/*`, app Android) avviano un modello su un device scritto alla vecchia.
+
+        Comportamento storico conservato, ma ricavato dalle regole del catalogo invece che dal nome del modello:
+        se sulla NPU non può girare (es. kernel mancanti) e la iGPU sì, si ripiega sulla iGPU spiegando perché;
+        se la memoria non basta si rifiuta l'avvio (evita OOM che bloccano la macchina). Gli altri motivi non
+        bloccano: il processo li riporterà da sé, come prima.
+        """
+        plan = LegacyPlan(device=(legacy_device or "gpu").lower())
+        m = self.get(model_id)
+        if m is None:  # modello non installato (es. scaricato al volo da `alveare serve`): niente da verificare
+            return plan
+        plan.layers = m.extra.get("layers") if isinstance(m.extra.get("layers"), int) else None
+        kind = legacy_device_kind(m.engine, plan.device)
+        by_kind = {}
+        for p in self.placements(m, devices):
+            by_kind.setdefault(p.kind, p)
+        p = by_kind.get(kind)
+        if p is None:
+            return plan
+        if kind == "npu" and not p.possible:
+            alt = by_kind.get("igpu")
+            if alt is not None and alt.possible:
+                plan.device, p = "gpu", alt
+                plan.notes.append(f"{m.id} non può girare sulla NPU ({'; '.join(by_kind['npu'].reasons)}): "
+                                  "uso la iGPU")
+        mem = [r for r in p.reasons if r.startswith("memoria insufficiente")]
+        if mem:
+            plan.error = f"{m.id} su {p.kind}: {mem[0]}. Ferma altri slot o chiudi qualche applicazione."
+        return plan
+
+
+@dataclass
+class LegacyPlan:
+    device: str  # nome vecchio ("npu", "gpu", "cpu") da passare a `alveare serve`
+    notes: List[str] = field(default_factory=list)
+    error: Optional[str] = None
+    layers: Optional[int] = None
 
 
 # --------------------------------------------------------------------------- compatibilità coi nomi vecchi
