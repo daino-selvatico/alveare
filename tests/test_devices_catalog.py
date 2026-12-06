@@ -200,6 +200,31 @@ def test_catalog_discovery(tmp_path):
     assert inst["audio8-0.6b"]["device_kinds"] == ["npu", "cpu"]
 
 
+def test_catalog_split_gguf_subdirs_and_duplicates(tmp_path):
+    cat = make_repo(tmp_path)
+    q4 = tmp_path / "gguf" / "Qwen4-35B-A3B"
+    q4.mkdir()
+    for i, gb in ((1, 0), (2, 28), (3, 5)):
+        with open(q4 / f"Qwen4-35B-A3B-Q4_K_M-0000{i}-of-00003.gguf", "wb") as f:
+            f.truncate(gb * 2**30)
+    (q4 / "mtp-Qwen4-35B-A3B-Q8_0.gguf").write_text("")
+    (q4 / "mmproj-Qwen4-35B-A3B-Q8_0.gguf").write_text("")
+    nas = tmp_path / "nas"
+    nas.mkdir()
+    with open(nas / "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", "wb") as f:  # stessa copia anche sul NAS
+        f.truncate(22 * 2**30)
+    cat.gguf_dirs.append(nas)
+    gg = [m for m in cat.models() if m.engine == "llama.cpp"]
+    assert sorted(m.id for m in gg) == ["qwen3.6-35b-a3b-ud-q4-k-xl", "qwen4-35b-a3b-q4-k-m"]
+    q = cat.get("qwen4-35b-a3b-q4-k-m")
+    assert q.size_mb == 33 * 1024 and q.extra == {"parts": 3} and q.path.endswith("-00001-of-00003.gguf")
+    assert "gguf" in cat.get("qwen3.6-35b-a3b-ud-q4-k-xl").path.split("/")[-2]  # vince la prima cartella
+    assert _pl(cat, "qwen4-35b-a3b-q4-k-m")["cuda0"].possible
+    (q4 / "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf").unlink()  # download a metà
+    p = _pl(cat, "qwen4-35b-a3b-q4-k-m")["cuda0"]
+    assert not p.possible and "incompleto" in p.reasons[0]
+
+
 def test_alveare_npu_requires_kernels(tmp_path):
     cat = make_repo(tmp_path)
     p = _pl(cat, "gemma4-e4b")

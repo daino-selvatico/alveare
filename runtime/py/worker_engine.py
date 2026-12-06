@@ -10,12 +10,16 @@ Alveare non riscrive i kernel CUDA: avvia e governa un `llama-server` con profil
 * **cache dei prompt con budget in MiB** (`--cache-ram`), così i prefissi ripetuti (system prompt
   degli agenti) non si ripagano;
 * **governo delle risorse**: controllo RAM prima dell'avvio, processo in uno scope systemd con
-  CPUWeight/MemoryHigh e nice, scarico automatico dopo inattività per liberare VRAM e RAM.
+  CPUWeight/MemoryHigh e nice, scarico automatico dopo inattività per liberare VRAM e RAM;
+* **più modelli**: `WorkerConfig.for_model()` applica le impostazioni del modello scelto (profili misurati in
+  `models`/`MODEL_PRESETS`, altrimenti un profilo prudente con `--fit`), GGUF divisi in più parti e
+  sidecar MTP (`-md`) compresi.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -53,6 +57,64 @@ DEFAULT_PROFILES = {
     "long": Profile("long", ctx=262144, ncmoe=None, mtp=True, thinking=False),
 }
 
+# Modello senza misure: contesto moderato, `--fit` sceglie da solo quanti esperti tenere in VRAM, niente MTP
+# finché non si sa se il modello ha le teste MTP (o un sidecar) e se convengono.
+GENERIC_PROFILES = {
+    "auto": Profile("auto", ctx=32768, ncmoe=None, mtp=False, thinking=False),
+}
+
+# Impostazioni per nome del file GGUF (prima parte se diviso). Le voci in `worker.models` della configurazione
+# le sovrascrivono. Campi: profiles, default_profile, vram_gb, ram_gb, load_mode, mtp_model, extra.
+MODEL_PRESETS: Dict[str, Dict[str, Any]] = {
+    "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf": {"default_profile": "fast",
+                                          "profiles": {k: asdict(v) for k, v in DEFAULT_PROFILES.items()}},
+    # Qwen4-35B-A3B Q4_K_M di ggml-org (3 parti + sidecar mtp-*-Q8_0), misurato il 2026-12-06 sulla 4070 Ti
+    # caricando dal NAS: --fit + MTP, decode 51–65 tok/s a 32k e 43–57 a 128k, prefill 407 tok/s a 18k e
+    # 331 a 84k (ago trovato), avvio ~6 min da SMB, RSS ~27 GB. La tabella PLE da 20B va tenuta in RAM
+    # (--lazy-mode off): letta dal disco a richiesta, dal NAS il decode crolla a 0,4–0,7 tok/s.
+    "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf": {
+        "default_profile": "fast", "ram_gb": 28.0, "extra": ["--lazy-mode", "off"],
+        "profiles": {"fast": {"ctx": 32768, "ncmoe": None, "mtp": True, "thinking": False},
+                     "long": {"ctx": 131072, "ncmoe": None, "mtp": True, "thinking": False}}},
+}
+
+_SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
+
+
+def model_parts(path: str) -> List[Path]:
+    """Tutti i file di un GGUF diviso (`x-00001-of-00003.gguf` → 3 file); il file stesso se non è diviso."""
+    p = Path(path)
+    m = _SPLIT_RE.search(p.name)
+    if not m:
+        return [p]
+    n = int(m.group(2))
+    stem = p.name[:m.start()]
+    return [p.with_name(f"{stem}-{i:05d}-of-{n:05d}.gguf") for i in range(1, n + 1)]
+
+
+def model_size_gb(path: str) -> float:
+    return sum(f.stat().st_size for f in model_parts(path) if f.exists()) / 1e9
+
+
+def find_sidecars(path: str) -> Dict[str, str]:
+    """Sidecar nella stessa cartella del modello: `mtp-*.gguf` (teste MTP) e `mmproj-*.gguf` (visione).
+
+    Si considerano solo se la cartella contiene un solo modello, così non si abbina il sidecar sbagliato.
+    Con più quantizzazioni dello stesso sidecar si preferisce Q8_0."""
+    d = Path(path).parent
+    if not d.is_dir():
+        return {}
+    files = sorted(d.glob("*.gguf"))
+    mains = {_SPLIT_RE.sub(".gguf", f.name) for f in files if not f.name.startswith(("mtp-", "mmproj-"))}
+    if len(mains) != 1:
+        return {}
+    out = {}
+    for kind in ("mtp", "mmproj"):
+        cands = [f for f in files if f.name.startswith(kind + "-")]
+        if cands:
+            out[kind] = str(next((f for f in cands if "Q8_0" in f.name), cands[0]))
+    return out
+
 
 @dataclass
 class WorkerConfig:
@@ -70,6 +132,11 @@ class WorkerConfig:
     cache_ram_mib: int = 8192
     idle_unload_s: int = 900
     vram_gb: float = 11.0  # quanto del modello finisce in VRAM (approssimato)
+    ram_gb: Optional[float] = None  # RAM occupata dichiarata per il modello (vince sulla stima dalla dimensione)
+    load_mode: str = "none"  # -lm: "none" carica tutto in RAM (niente pagine perse), "mmap" serve al lazy loading
+    mtp_model: Optional[str] = None  # sidecar MTP (-md) per i modelli che non hanno le teste nel file principale
+    extra: List[str] = field(default_factory=list)  # argomenti aggiuntivi per questo modello
+    models: Dict[str, Dict[str, Any]] = field(default_factory=dict)  # impostazioni per nome di file GGUF
     ram_margin_gb: float = 6.0  # RAM che deve restare libera per l'utente dopo il caricamento
     use_scope: bool = True
     cpu_weight: int = 50  # default systemd 100: il desktop vince sulla CPU
@@ -81,18 +148,63 @@ class WorkerConfig:
     @classmethod
     def from_dict(cls, d: Optional[Dict[str, Any]]) -> "WorkerConfig":
         d = dict(d or {})
-        profiles = dict(DEFAULT_PROFILES)
-        for name, p in (d.pop("profiles", None) or {}).items():
-            base = asdict(profiles[name]) if name in profiles else {"name": name, "ctx": 32768}
-            base.update(p)
-            base["name"] = name
-            profiles[name] = Profile(**base)
+        user_profiles = d.pop("profiles", None) or {}
         known = {f for f in cls.__dataclass_fields__}
-        cfg = cls(**{k: v for k, v in d.items() if k in known})
-        cfg.profiles = profiles
+        cfg = cls(**{k: v for k, v in d.items() if k in known and k != "profiles"})
+        cfg.profiles = _merge_profiles(dict(DEFAULT_PROFILES), user_profiles)
         if cfg.default_profile not in cfg.profiles:
             raise WorkerError(f"profilo di default '{cfg.default_profile}' non definito")
         return cfg
+
+    def model_settings(self, path: str) -> Optional[Dict[str, Any]]:
+        """Impostazioni note per quel file (configurazione utente sopra i preset), None se mai misurato."""
+        name = Path(path).name
+        preset, user = MODEL_PRESETS.get(name), self.models.get(name)
+        if preset is None and user is None:
+            return None
+        merged = dict(preset or {})
+        for k, v in (user or {}).items():
+            if k == "profiles" and "profiles" in merged:
+                merged["profiles"] = {**merged["profiles"], **v}
+            else:
+                merged[k] = v
+        return merged
+
+    def for_model(self, path: str) -> "WorkerConfig":
+        """Copia della configurazione pronta per servire il GGUF `path`.
+
+        Il modello configurato di base (`model_path`) tiene i profili di primo livello; gli altri usano le loro
+        impostazioni (`models` / `MODEL_PRESETS`) o, se mai misurati, il profilo prudente `auto`."""
+        if Path(path).resolve() == Path(self.model_path).resolve():
+            return self
+        new = WorkerConfig(**{f: getattr(self, f) for f in self.__dataclass_fields__
+                              if f not in ("profiles", "models", "extra")})
+        new.models = dict(self.models)
+        new.model_path, new.ram_gb, new.mtp_model, new.extra = str(path), None, None, []
+        st = self.model_settings(path)
+        if st is None:
+            new.profiles, new.default_profile = dict(GENERIC_PROFILES), "auto"
+        else:
+            new.profiles = _merge_profiles({}, st.get("profiles") or {}) or dict(GENERIC_PROFILES)
+            new.default_profile = st.get("default_profile") or next(iter(new.profiles))
+            for k in ("vram_gb", "ram_gb", "load_mode", "mtp_model"):
+                if k in st:
+                    setattr(new, k, st[k])
+            new.extra = list(st.get("extra") or [])
+            if new.default_profile not in new.profiles:
+                raise WorkerError(f"profilo di default '{new.default_profile}' non definito per {Path(path).name}")
+        if new.mtp_model is None and any(p.mtp for p in new.profiles.values()):
+            new.mtp_model = find_sidecars(path).get("mtp")
+        return new
+
+
+def _merge_profiles(base: Dict[str, Profile], overrides: Dict[str, Dict[str, Any]]) -> Dict[str, Profile]:
+    for name, p in overrides.items():
+        cur = asdict(base[name]) if name in base else {"name": name, "ctx": 32768}
+        cur.update(p)
+        cur["name"] = name
+        base[name] = Profile(**cur)
+    return base
 
 
 # --------------------------------------------------------------------------- governo (funzioni pure)
@@ -141,8 +253,9 @@ def choose_profile(cfg: WorkerConfig, prompt_tokens: int, max_tokens: int, reque
 
 def ram_required_gb(cfg: WorkerConfig) -> float:
     """RAM di sistema che il modello occuperà (pesi fuori VRAM + buffer), in GB."""
-    size_gb = Path(cfg.model_path).stat().st_size / 1e9
-    return max(size_gb - cfg.vram_gb, 0.0) + 2.0
+    if cfg.ram_gb is not None:
+        return float(cfg.ram_gb)
+    return max(model_size_gb(cfg.model_path) - cfg.vram_gb, 0.0) + 2.0
 
 
 def check_ram(cfg: WorkerConfig, available_gb: float) -> None:
@@ -159,7 +272,7 @@ def build_command(cfg: WorkerConfig, profile: Profile, scope_available: bool = T
            "-c", str(profile.ctx), "-np", "1",
            "-fa", "on", "-ctk", cfg.kv_type, "-ctv", cfg.kv_type,
            "-b", "2048", "-ub", str(cfg.ubatch), "-t", str(cfg.threads), "-tb", str(cfg.threads_batch),
-           "-lm", "none", "--jinja", "--metrics", "--no-webui",
+           "-lm", cfg.load_mode, "--jinja", "--metrics", "--no-webui",
            "--cache-ram", str(cfg.cache_ram_mib)]
     if profile.ncmoe is None:
         cmd += ["--fit", "on", "--fit-target", str(profile.fit_target_mib)]
@@ -167,8 +280,10 @@ def build_command(cfg: WorkerConfig, profile: Profile, scope_available: bool = T
         cmd += ["--fit", "off", "-ngl", "99", "-ncmoe", str(profile.ncmoe)]
     if profile.mtp:
         cmd += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"]
+        if cfg.mtp_model:
+            cmd += ["-md", cfg.mtp_model]
     cmd += ["--reasoning", "on" if profile.thinking else "off"]
-    cmd += list(profile.extra)
+    cmd += list(cfg.extra) + list(profile.extra)
     prefix: List[str] = []
     if cfg.use_scope and scope_available:
         prefix = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
@@ -244,8 +359,9 @@ class WorkerEngine:
     def _start_locked(self, profile: Profile) -> None:
         if not Path(self.cfg.binary).exists():
             raise self._fail(f"binario llama-server non trovato: {self.cfg.binary}")
-        if not Path(self.cfg.model_path).exists():
-            raise self._fail(f"modello non trovato: {self.cfg.model_path}")
+        missing = [str(f) for f in model_parts(self.cfg.model_path) if not f.exists()]
+        if missing:
+            raise self._fail(f"modello non trovato: {', '.join(missing)}")
         try:
             check_ram(self.cfg, self.mem_available())
         except WorkerError as e:
@@ -282,6 +398,18 @@ class WorkerEngine:
     def stop(self) -> None:
         with self._lifecycle:
             self._stop_locked()
+
+    def use_config(self, cfg: WorkerConfig) -> bool:
+        """Passa a un'altra configurazione (di solito un altro modello). Se il modello cambia, il server acceso
+        viene fermato: il prossimo `ensure()` parte col nuovo. Restituisce True se il modello è cambiato."""
+        with self._lifecycle:
+            changed = Path(cfg.model_path).resolve() != Path(self.cfg.model_path).resolve()
+            if changed and self.is_alive():
+                self._stop_locked()
+            self.cfg = cfg
+            if changed and self.status == "error":
+                self.status, self.last_error = "stopped", ""
+            return changed
 
     def _stop_locked(self) -> None:
         p = self.process
@@ -347,6 +475,7 @@ class WorkerEngine:
             "profile": self.profile.name if self.profile else None,
             "profiles": {k: asdict(v) for k, v in self.cfg.profiles.items()},
             "model": Path(self.cfg.model_path).name,
+            "model_path": self.cfg.model_path,
             "endpoint": self.base_url,
             "busy": self.serial.locked(),
             "requests_served": self.requests_served,

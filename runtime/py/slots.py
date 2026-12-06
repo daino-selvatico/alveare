@@ -256,16 +256,17 @@ class SlotManager:
 
     def _load_operaio(self, m: Model, device: str) -> SlotView:
         svc = self._worker()
-        if self._operaio_model([m]) is None:
-            raise SlotError(409, f"nessun profilo configurato per '{m.id}'",
-                            ["i profili dell'operaio sono tarati su un modello preciso: imposta `worker.model_path` "
-                             "e `worker.profiles` in .alveare_config.json"])
         eng = svc.engine
         if eng.serial.locked():
             raise SlotError(409, "l'operaio sta lavorando a una richiesta: riprova quando ha finito")
         lock = self._locks["operaio"]
         if not lock.acquire(blocking=False):
             raise SlotError(409, "l'operaio si sta già avviando")
+        try:  # un GGUF diverso da quello attuale: si cambia modello (il server acceso viene fermato)
+            svc.use_model(m.path)
+        except Exception as e:
+            lock.release()
+            raise SlotError(409, str(e))
         profile = svc.cfg.profiles[svc.cfg.default_profile]
         if not eng.is_alive():
             eng.status = "starting"  # visibile subito; se è già acceso, ensure() non lo tocca
