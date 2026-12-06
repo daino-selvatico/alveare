@@ -97,8 +97,9 @@ def cs(tmp_path, monkeypatch):
     monkeypatch.setenv("ALVEARE_TOKENS_FILE", str(tmp_path / "tokens.json"))
     monkeypatch.setenv("ALVEARE_PRELOAD_STT", "0")
     import runtime.py.control_server as cs
-    monkeypatch.setattr(cs, "_token_store", None)
-    monkeypatch.setattr(cs, "run_setup_task", lambda req: None)
+    from runtime.py.server import context, routes_models
+    monkeypatch.setattr(context, "_token_store", None)
+    monkeypatch.setattr(routes_models, "run_setup_task", lambda req: None)
     return cs
 
 

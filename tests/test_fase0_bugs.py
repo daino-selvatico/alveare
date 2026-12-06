@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi.testclient import TestClient  # noqa: E402
 
 import runtime.py.control_server as cs  # noqa: E402
+from runtime.py.server import context, engines, routes_audio, routes_legacy, routes_models  # noqa: E402
 
 client = TestClient(cs.app, client=("127.0.0.1", 50000))  # da localhost: admin
 
@@ -34,13 +35,13 @@ def test_setup_accepts_every_catalog_arch(arch):
     body = {"alias": f"prova-{arch}", "arch": arch}
     if arch == "custom":  # custom non ha un modello predefinito: serve la sorgente
         body["url_or_repo"] = "org/modello-GGUF"
-    with patch.object(cs, "run_setup_task", lambda req: None), patch.object(cs.setup_state, "is_running", False):
+    with patch.object(routes_models, "run_setup_task", lambda req: None), patch.object(cs.setup_state, "is_running", False):
         r = client.post("/api/models/setup", json=body)
     assert r.status_code == 200, r.text
 
 
 def test_setup_rejects_unknown_arch():
-    with patch.object(cs, "run_setup_task", lambda req: None), patch.object(cs.setup_state, "is_running", False):
+    with patch.object(routes_models, "run_setup_task", lambda req: None), patch.object(cs.setup_state, "is_running", False):
         r = client.post("/api/models/setup", json={"alias": "x", "arch": "boh"})
     assert r.status_code == 400 and "whisper" in r.json()["detail"]
 
@@ -154,7 +155,7 @@ def test_kernel_build_does_not_touch_llm_slot(monkeypatch):
     fake.stdout.readline.return_value = ""
     fake.wait.return_value = 0
     monkeypatch.setattr(cs.kernel_build, "process", None)
-    with patch.object(cs.subprocess, "Popen", return_value=fake) as popen:
+    with patch.object(routes_models.subprocess, "Popen", return_value=fake) as popen:
         r = client.post("/api/control/build-kernels", json={"model": "gemma4-e4b", "device": "npu"})
         assert r.status_code == 200, r.text
         assert popen.call_args[0][0][-3:] == ["gemma4-e4b", "--device", "npu"]

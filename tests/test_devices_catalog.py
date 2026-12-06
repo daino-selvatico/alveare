@@ -304,9 +304,10 @@ def test_v1_endpoints(tmp_path, monkeypatch):
     monkeypatch.setenv("ALVEARE_PRELOAD_STT", "0")
     from fastapi.testclient import TestClient
     import runtime.py.control_server as cs
+    from runtime.py.server import context
     probe, _, _ = make_machine(tmp_path / "hw")
     cat = make_repo(tmp_path / "repo")
-    monkeypatch.setattr(cs, "_catalog", cat)
+    monkeypatch.setattr(context, "_catalog", cat)
     import runtime.py.devices as devmod
     monkeypatch.setattr(devmod, "_default", probe)
     c = TestClient(cs.app, client=("127.0.0.1", 1))
