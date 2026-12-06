@@ -72,8 +72,8 @@ class TestQwenControlAndArchitecture(unittest.TestCase):
         probe.snapshot.return_value = []
         with patch("subprocess.Popen") as mock_popen, \
              patch("threading.Thread"), \
-             patch("runtime.py.control_server.get_catalog", return_value=FakeCatalog()), \
-             patch("runtime.py.control_server.default_probe", return_value=probe):
+             patch("runtime.py.server.engines.get_catalog", return_value=FakeCatalog()), \
+             patch("runtime.py.server.engines.default_probe", return_value=probe):
             mock_proc = MagicMock()
             mock_proc.poll.return_value = 0
             mock_proc.stdout.readline.return_value = ""
@@ -96,8 +96,8 @@ class TestQwenControlAndArchitecture(unittest.TestCase):
         probe = MagicMock()
         probe.snapshot.return_value = []
         with patch("subprocess.Popen") as mock_popen, \
-             patch("runtime.py.control_server.get_catalog", return_value=FakeCatalog()), \
-             patch("runtime.py.control_server.default_probe", return_value=probe):
+             patch("runtime.py.server.engines.get_catalog", return_value=FakeCatalog()), \
+             patch("runtime.py.server.engines.default_probe", return_value=probe):
             self.assertFalse(start_llm_slot(model="gemma4-12b", device="gpu"))
             mock_popen.assert_not_called()
         self.assertEqual(state.slots["llm"].status, "error")

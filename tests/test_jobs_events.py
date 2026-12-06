@@ -177,6 +177,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 import runtime.py.control_server as cs  # noqa: E402
+from runtime.py.server import context, engines, routes_audio, routes_legacy, routes_models  # noqa: E402
 
 # mutazioni v1 consentite al ruolo user: tutte le altre devono essere admin
 USER_MUTATIONS = {("POST", "/api/v1/slots/{slot_id}/load"), ("POST", "/api/v1/slots/{slot_id}/unload"),
@@ -203,13 +204,13 @@ def test_ws_state_snapshot_and_auth(monkeypatch, tmp_path):
     mgr, _, _, _ = make_manager(tmp_path)
     hub = EventHub(devices=lambda: [{"id": "cpu"}], slots=lambda: [v.as_dict() for v in mgr.list()],
                    jobs=lambda: [j.as_dict() for j in mgr.jobs.list()])
-    monkeypatch.setattr(cs, "event_hub", hub)
+    monkeypatch.setattr(context, "event_hub", hub)
     local = TestClient(cs.app, client=("127.0.0.1", 50000))
     with local.websocket_connect("/ws/state") as ws:
         snap = ws.receive_json()
     assert snap["type"] == "snapshot" and [s["id"] for s in snap["data"]["slots"]] == ["llm", "stt", "tts", "operaio"]
 
-    monkeypatch.setattr(cs, "get_auth_mode", lambda: "strict")
+    monkeypatch.setattr(context, "get_auth_mode", lambda: "strict")
     lan = TestClient(cs.app, client=("192.168.1.50", 50000))
     with pytest.raises(WebSocketDisconnect) as e:
         with lan.websocket_connect("/ws/state") as ws:
@@ -219,8 +220,8 @@ def test_ws_state_snapshot_and_auth(monkeypatch, tmp_path):
 
 def test_v1_install_and_delete_guards(monkeypatch, tmp_path):
     mgr, slots, _, _ = make_manager(tmp_path)
-    monkeypatch.setattr(cs, "get_slot_manager", lambda: mgr)
-    monkeypatch.setattr(cs, "get_auth_mode", lambda: "admin-only")
+    monkeypatch.setattr(context, "_slot_manager", mgr)
+    monkeypatch.setattr(context, "get_auth_mode", lambda: "admin-only")
     lan = TestClient(cs.app, client=("192.168.1.50", 50000))
     assert lan.post("/api/v1/models", json={"alias": "x", "arch": "whisper"}).status_code == 403
     assert lan.delete("/api/v1/models/whisper-base").status_code == 403
@@ -234,7 +235,7 @@ def test_v1_install_and_delete_guards(monkeypatch, tmp_path):
 
 def test_v1_install_returns_job(monkeypatch):
     started = []
-    monkeypatch.setattr(cs, "run_setup_task", lambda req: started.append(req.alias))
+    monkeypatch.setattr(routes_models, "run_setup_task", lambda req: started.append(req.alias))
     monkeypatch.setattr(cs.setup_state, "is_running", False)
     local = TestClient(cs.app, client=("127.0.0.1", 50000))
     r = local.post("/api/v1/models", json={"alias": "prova-whisper", "arch": "whisper"})
@@ -264,8 +265,7 @@ def test_worker_and_delegate_routes_accept_json_body(monkeypatch, tmp_path):
         submit=lambda task, repo, allowed, turns: submitted.append((task, repo)) or SimpleNamespace(
             id="d1", public=lambda: {"id": "d1", "status": "queued"}),
         jobs={})
-    monkeypatch.setattr(cs, "get_worker_service", lambda: svc)
-    monkeypatch.setattr(cs, "_worker_service", svc)
+    monkeypatch.setattr(context, "_worker_service", svc)
     local = TestClient(cs.app, client=("127.0.0.1", 50000))
     r = local.post("/api/delegate", json={"task": "aggiungi un test", "repo": str(tmp_path)})
     assert r.status_code == 200, r.text

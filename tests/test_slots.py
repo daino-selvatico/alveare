@@ -230,6 +230,7 @@ def test_operaio_slot_mutations_are_admin_only():
 from fastapi.testclient import TestClient  # noqa: E402
 
 import runtime.py.control_server as cs  # noqa: E402
+from runtime.py.server import context, engines, routes_audio, routes_legacy, routes_models  # noqa: E402
 
 client = TestClient(cs.app, client=("127.0.0.1", 50000))
 
@@ -243,7 +244,7 @@ LEGACY_SLOT_KEYS = {"slot_id", "task", "status", "model", "device", "is_loaded",
 @pytest.fixture
 def api(tmp_path, monkeypatch):
     mgr, slots, calls, svc = make_manager(tmp_path)
-    monkeypatch.setattr(cs, "get_slot_manager", lambda: mgr)
+    monkeypatch.setattr(context, "_slot_manager", mgr)
     return mgr, slots, calls, svc
 
 
@@ -261,8 +262,8 @@ def test_legacy_status_shape_unchanged():
 def test_legacy_slot_routes_use_slot_lock(api):
     mgr, _, _, _ = api
     seen = []
-    with patch.object(cs, "start_stt_slot", lambda model, device: seen.append(mgr.lock("stt").locked())), \
-            patch.object(cs, "stop_slot", lambda sid: seen.append((sid, mgr.lock("stt").locked()))):
+    with patch.object(routes_legacy, "start_stt_slot", lambda model, device: seen.append(mgr.lock("stt").locked())), \
+            patch.object(routes_legacy, "stop_slot", lambda sid: seen.append((sid, mgr.lock("stt").locked()))):
         r = client.post("/api/control/slot/start", json={"slot": "stt", "model": "whisper-base", "device": "cpu"})
         assert r.status_code == 200 and r.json()["slot"] == "stt"
         r = client.post("/api/control/slot/stop", json={"slot": "stt"})
@@ -287,7 +288,7 @@ def test_v1_slot_routes(api):
 
 def test_v1_operaio_load_forbidden_from_lan_user(api, monkeypatch):
     store = cs.get_token_store()
-    monkeypatch.setattr(cs, "get_auth_mode", lambda: "admin-only")
+    monkeypatch.setattr(context, "get_auth_mode", lambda: "admin-only")
     lan = TestClient(cs.app, client=("192.168.1.50", 50000))
     r = lan.post("/api/v1/slots/operaio/load", json={"model": "qwen3.6-35b-a3b-ud-q4-k-xl"})
     assert r.status_code == 403

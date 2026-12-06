@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 import runtime.py.control_server as cs  # noqa: E402
+from runtime.py.server import context, engines, routes_audio, routes_legacy, routes_models  # noqa: E402
 import runtime.py.tts_factory as tts_factory  # noqa: E402
 
 
@@ -47,7 +48,7 @@ def local():
 @pytest.fixture
 def stt(monkeypatch):
     fake = FakeSTT()
-    monkeypatch.setattr(cs, "get_stt_engine", lambda *a, **k: fake)
+    monkeypatch.setattr(routes_audio, "get_stt_engine", lambda *a, **k: fake)
     return fake
 
 
@@ -140,7 +141,7 @@ def test_tts_ping_and_interrupt(local, tts):
 
 @pytest.mark.parametrize("path", ["/ws/stt", "/ws/tts"])
 def test_audio_ws_require_auth_in_strict_mode(monkeypatch, stt, tts, path):
-    monkeypatch.setattr(cs, "get_auth_mode", lambda: "strict")
+    monkeypatch.setattr(context, "get_auth_mode", lambda: "strict")
     lan = TestClient(cs.app, client=("192.168.1.50", 50000))
     with pytest.raises(WebSocketDisconnect) as e:
         with lan.websocket_connect(path) as ws:
