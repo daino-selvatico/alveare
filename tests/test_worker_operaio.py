@@ -97,13 +97,13 @@ def test_check_ram(tmp_path):
         check_ram(cfg, 15.0)
 
 
-def _split_model(d: Path, sizes_gb=(0, 28, 5)) -> Path:
+def _split_model(d: Path, sizes_gb=(0, 28, 5), name="Qwen4-35B-A3B-Q4_K_M") -> Path:
     d.mkdir(parents=True, exist_ok=True)
     n = len(sizes_gb)
     for i, gb in enumerate(sizes_gb, 1):
-        with open(d / f"Qwen4-35B-A3B-Q4_K_M-{i:05d}-of-{n:05d}.gguf", "wb") as f:
+        with open(d / f"{name}-{i:05d}-of-{n:05d}.gguf", "wb") as f:
             f.truncate(int(gb * 1e9))
-    return d / f"Qwen4-35B-A3B-Q4_K_M-00001-of-{n:05d}.gguf"
+    return d / f"{name}-00001-of-{n:05d}.gguf"
 
 
 def test_split_gguf_parts_size_and_sidecars(tmp_path):
@@ -133,8 +133,8 @@ def test_for_model_presets_generic_and_overrides(tmp_path):
     c = base.for_model(str(nas))
     assert set(c.profiles) == {"fast", "long"} and c.default_profile == "fast" and c.profiles["fast"].ncmoe == 28
     # mai misurato: profilo prudente con --fit e senza MTP
-    first = _split_model(tmp_path / "q4")
-    (tmp_path / "q4" / "mtp-Qwen4-35B-A3B-Q8_0.gguf").write_text("")
+    first = _split_model(tmp_path / "q4", name="Nuovo-30B-Q4_K_M")
+    (tmp_path / "q4" / "mtp-Nuovo-30B-Q8_0.gguf").write_text("")
     g = base.for_model(str(first))
     assert list(g.profiles) == ["auto"] and g.mtp_model is None and g.model_path == str(first)
     cmd = build_command(g, g.profiles["auto"], scope_available=False)
@@ -145,7 +145,7 @@ def test_for_model_presets_generic_and_overrides(tmp_path):
         "default_profile": "fast", "ram_gb": 14, "load_mode": "mmap", "extra": ["--lazy-mode", "on"],
         "profiles": {"fast": {"ctx": 65536, "ncmoe": 20, "mtp": True}}}}})
     q = cfg.for_model(str(first))
-    assert q.default_profile == "fast" and ram_required_gb(q) == 14 and q.mtp_model.endswith("mtp-Qwen4-35B-A3B-Q8_0.gguf")
+    assert q.default_profile == "fast" and ram_required_gb(q) == 14 and q.mtp_model.endswith("mtp-Nuovo-30B-Q8_0.gguf")
     cmd = build_command(q, q.profiles["fast"], scope_available=False)
     assert cmd[cmd.index("-md") + 1] == q.mtp_model and "draft-mtp" in cmd
     assert cmd[cmd.index("-lm") + 1] == "mmap" and cmd[cmd.index("--lazy-mode") + 1] == "on"
@@ -154,8 +154,19 @@ def test_for_model_presets_generic_and_overrides(tmp_path):
         WorkerConfig.from_dict({"models": {first.name: {"default_profile": "x"}}}).for_model(str(first))
 
 
-def test_ram_check_counts_all_parts(tmp_path):
+def test_qwen4_preset(tmp_path):
+    """Preset misurato: profili fast/long con MTP dal sidecar, PLE in RAM, RAM dichiarata."""
     first = _split_model(tmp_path / "q4")
+    (tmp_path / "q4" / "mtp-Qwen4-35B-A3B-Q8_0.gguf").write_text("")
+    q = WorkerConfig.from_dict({"use_scope": False, "nice": 0}).for_model(str(first))
+    assert q.default_profile == "fast" and q.profiles["long"].ctx == 131072 and ram_required_gb(q) == 28.0
+    cmd = build_command(q, q.profiles["fast"], scope_available=False)
+    assert cmd[cmd.index("--lazy-mode") + 1] == "off" and cmd[cmd.index("-md") + 1].endswith("mtp-Qwen4-35B-A3B-Q8_0.gguf")
+    assert cmd[cmd.index("-lm") + 1] == "none" and cmd[cmd.index("--fit") + 1] == "on"
+
+
+def test_ram_check_counts_all_parts(tmp_path):
+    first = _split_model(tmp_path / "q4", name="Nuovo-30B-Q4_K_M")
     cfg = WorkerConfig.from_dict({"vram_gb": 11, "ram_margin_gb": 6}).for_model(str(first))
     assert round(ram_required_gb(cfg)) == 24  # 33 GB - 11 in VRAM + 2
     with pytest.raises(WorkerError, match="RAM insufficiente"):

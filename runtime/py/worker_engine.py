@@ -68,6 +68,14 @@ GENERIC_PROFILES = {
 MODEL_PRESETS: Dict[str, Dict[str, Any]] = {
     "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf": {"default_profile": "fast",
                                           "profiles": {k: asdict(v) for k, v in DEFAULT_PROFILES.items()}},
+    # Qwen4-35B-A3B Q4_K_M di ggml-org (3 parti + sidecar mtp-*-Q8_0), misurato il 2026-12-06 sulla 4070 Ti
+    # caricando dal NAS: --fit + MTP, decode 51–65 tok/s a 32k e 43–57 a 128k, prefill 407 tok/s a 18k e
+    # 331 a 84k (ago trovato), avvio ~6 min da SMB, RSS ~27 GB. La tabella PLE da 20B va tenuta in RAM
+    # (--lazy-mode off): letta dal disco a richiesta, dal NAS il decode crolla a 0,4–0,7 tok/s.
+    "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf": {
+        "default_profile": "fast", "ram_gb": 28.0, "extra": ["--lazy-mode", "off"],
+        "profiles": {"fast": {"ctx": 32768, "ncmoe": None, "mtp": True, "thinking": False},
+                     "long": {"ctx": 131072, "ncmoe": None, "mtp": True, "thinking": False}}},
 }
 
 _SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")

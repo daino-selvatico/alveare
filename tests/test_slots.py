@@ -200,7 +200,8 @@ def test_operaio_switches_model(tmp_path):
     assert svc.engine.ensured == ["fast"] and svc.switched == []
     v = mgr.load("operaio", "qwen4-35b-a3b-q4-k-m", "cuda0")
     assert svc.switched == ["Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"] and svc.engine.stopped == 1
-    assert svc.engine.ensured == ["fast", "auto"]  # mai misurato: profilo prudente
+    assert svc.engine.ensured == ["fast", "fast"]  # Qwen4 ha il suo preset misurato
+    assert svc.cfg.profiles["long"].ctx == 131072 and svc.cfg.mtp_model.endswith("mtp-Qwen4-35B-A3B-Q8_0.gguf")
     assert v.model == "qwen4-35b-a3b-q4-k-m" and v.status == "running"
     # durante una richiesta non si cambia modello
     with svc.engine.serial:
