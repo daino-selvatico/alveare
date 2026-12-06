@@ -177,7 +177,7 @@ agenti. Ogni fase si chiude con test verdi, documentazione aggiornata e un tag `
 - **Fatto quando**: dalla LAN senza token le azioni pericolose rispondono 401/403 (test); 5 bug coperti da test.
 
 ### Fase 1: Backend v1, il server che descrive (L)
-> **Stato**: divisa in 1a (dispositivi e catalogo in sola lettura, `docs/api-v1.md`), 1b (SlotManager ed engine, operaio compreso, compatibilità), 1c (job e `/ws/state`). 1a (#36) e 1b (#37) unite; 1c in PR. Restano per chiudere la fase (1d): togliere le regole modello↔dispositivo ancora nel control server (fallback Qwen su NPU, `estimate_model_memory_gb`, layer stimati dal nome), ridurre `control_server.py` al montaggio dei router, test di `/ws/stt` e `/ws/tts`.
+> **Stato**: divisa in 1a (dispositivi e catalogo in sola lettura, `docs/api-v1.md`), 1b (SlotManager ed engine, operaio compreso, compatibilità), 1c (job e `/ws/state`). 1a (#36), 1b (#37) e 1c (#38) unite. 1d divisa in due: **1d-1** (questa PR) porta nel catalogo le regole modello↔dispositivo rimaste nel control server (ripiego NPU→iGPU, controllo memoria, numero di layer letto da `config.json`: `Catalog.plan_legacy_start`) e aggiunge i test di contratto di `/ws/stt` e `/ws/tts` (`tests/test_ws_audio.py`); **1d-2** ridurrà `control_server.py` al montaggio dei router (audio, setup/kernel, rotte legacy in moduli propri).
 - `devices.py` (probe reali, compresa NVML), `catalog.py` (manifest per modello, generato dai `config.json`
   esistenti, con migrazione), `engines/` (alveare-native, llama.cpp, whisper, kokoro, audio8), `slots.py`
   (`SlotManager`), `jobs.py`, `events.py` (`/ws/state`).

@@ -191,7 +191,7 @@ def get_auth_mode() -> str:
 
 # --- API v1 in sola lettura: dispositivi e catalogo (fase 1a) ----------------------------------------
 from runtime.py.api_v1 import create_state_router, create_v1_router
-from runtime.py.catalog import Catalog
+from runtime.py.catalog import Catalog, LegacyPlan
 from runtime.py.slots import SlotManager
 from runtime.py.jobs import Job, JobRegistry
 from runtime.py.events import EventHub
@@ -974,40 +974,17 @@ def start_tts_slot(model: str = "hexgrad/Kokoro-82M", device: Optional[str] = No
     threading.Thread(target=_load_tts_async, daemon=True).start()
     return True
 
-def get_available_memory_bytes() -> int:
-    try:
-        with open("/proc/meminfo", "r") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) * 1024
-    except Exception:
-        pass
-    return 0
-
-def estimate_model_memory_gb(model: str) -> float:
-    m = model.lower()
-    if "27b" in m or "3.8" in m or "3.6" in m:
-        return 22.0
-    if "14b" in m or "qwen" in m:
-        return 13.0
-    if "12b" in m:
-        return 12.0
-    if "9b" in m:
-        return 8.0
-    if "e4b" in m or "4b" in m:
-        return 6.0
-    if "1b" in m or "base" in m or "tiny" in m:
-        return 2.5
-    return 10.0
-
 def start_llm_slot(model: str = "gemma4-e4b", host: str = "127.0.0.1", port: int = 8000, device: str = "gpu", legacy: bool = False, offline: bool = False) -> bool:
-    device = (device or "gpu").lower()
-    if "qwen" in model.lower() and device == "npu":
-        qwen_manifest = ROOT_DIR / "kernels" / "build" / "qwen" / "manifest.json"
-        if not qwen_manifest.exists():
-            append_log("[LLM Slot] Avviso: Nessun kernel NPU hardware presente per Qwen. Reindirizzamento su GPU...")
-            device = "gpu"
     llm_slot = state.slots["llm"]
+    # regole modello ↔ dispositivo e memoria: dal catalogo (runtime/py/catalog.py), non dal nome del modello
+    try:
+        plan = get_catalog().plan_legacy_start(model, device, [d.as_dict() for d in default_probe().snapshot()])
+    except Exception as e:  # il catalogo non deve impedire l'avvio: si prosegue come richiesto
+        append_log(f"[LLM Slot] Avviso: verifica di compatibilità non riuscita ({e}).")
+        plan = LegacyPlan(device=(device or "gpu").lower())
+    for note in plan.notes:
+        append_log(f"[LLM Slot] Avviso: {note}")
+    device = plan.device
 
     if llm_slot.process and llm_slot.process.poll() is None and llm_slot.model == model and llm_slot.device == device and llm_slot.is_loaded:
         append_log(f"[LLM Slot] Già in esecuzione con {model} su {device}.")
@@ -1016,18 +993,10 @@ def start_llm_slot(model: str = "gemma4-e4b", host: str = "127.0.0.1", port: int
     if llm_slot.process and llm_slot.process.poll() is None:
         stop_slot("llm")
 
-    # Safety check: estimate required memory and check available RAM before launching to prevent OOM freeze/reboot
-    req_gb = estimate_model_memory_gb(model)
-    avail_bytes = get_available_memory_bytes()
-    avail_gb = avail_bytes / (1024 ** 3)
-    if avail_bytes > 0 and avail_gb < (req_gb + 2.0):
-        err_msg = (
-            f"Memoria RAM insufficiente per avviare {model} (~{req_gb:.1f} GB stimati, "
-            f"disponibili {avail_gb:.1f} GB). Rilasciare memoria o arrestare altri slot per evitare crash/OOM."
-        )
-        append_log(f"[LLM Slot] ERRORE: {err_msg}")
+    if plan.error:
+        append_log(f"[LLM Slot] ERRORE: {plan.error}")
         llm_slot.status = "error"
-        llm_slot.last_error = err_msg
+        llm_slot.last_error = plan.error
         return False
 
     alveare_bin = ROOT_DIR / "alveare"
@@ -1055,17 +1024,8 @@ def start_llm_slot(model: str = "gemma4-e4b", host: str = "127.0.0.1", port: int
     llm_slot.tok_per_sec = 0.0
     llm_slot.last_error = ""
 
-    # Estimate total layers based on model name/arch
-    if "gemma4-e4b" in model.lower() or "e4b" in model.lower() or "4b" in model.lower():
-        llm_slot.total_layers = 42
-    elif "12b" in model.lower() or "gemma4" in model.lower():
-        llm_slot.total_layers = 48
-    elif "qwen" in model.lower() or "27b" in model.lower():
-        llm_slot.total_layers = 64
-    elif "1b" in model.lower() or "llama" in model.lower():
-        llm_slot.total_layers = 26
-    else:
-        llm_slot.total_layers = 32
+    # numero di layer dal config.json del modello; il parser del log lo corregge con le righe "layer N/M"
+    llm_slot.total_layers = plan.layers or 32
 
     env = os.environ.copy()
     if offline:

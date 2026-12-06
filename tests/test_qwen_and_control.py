@@ -60,30 +60,48 @@ class TestQwenControlAndArchitecture(unittest.TestCase):
             self.assertEqual(q["size_mb"], 11400.0)
 
     def test_llm_slot_layer_telemetry(self):
-        """Verify layer telemetry allocates correct layer counts per model family."""
-        # Mock subprocess.Popen and threading.Thread to prevent spawning background loops
+        """Il numero di layer viene dal config.json del modello (via catalogo), non dal nome; 32 se ignoto."""
+        from runtime.py.catalog import LegacyPlan
+        layers = {"qwen3.8-27b": 48, "gemma4-e4b": 42}
+
+        class FakeCatalog:
+            def plan_legacy_start(self, model, device, devices):
+                return LegacyPlan(device=device, layers=layers.get(model))
+
+        probe = MagicMock()
+        probe.snapshot.return_value = []
         with patch("subprocess.Popen") as mock_popen, \
-             patch("threading.Thread") as mock_thread:
+             patch("threading.Thread"), \
+             patch("runtime.py.control_server.get_catalog", return_value=FakeCatalog()), \
+             patch("runtime.py.control_server.default_probe", return_value=probe):
             mock_proc = MagicMock()
             mock_proc.poll.return_value = 0
             mock_proc.stdout.readline.return_value = ""
             mock_popen.return_value = mock_proc
 
-            # Qwen 27B -> 64 layers
             start_llm_slot(model="qwen3.8-27b", device="gpu")
-            self.assertEqual(state.slots["llm"].total_layers, 64)
-
-            # Gemma 4 E4B -> 42 layers
+            self.assertEqual(state.slots["llm"].total_layers, 48)
             start_llm_slot(model="gemma4-e4b", device="gpu")
             self.assertEqual(state.slots["llm"].total_layers, 42)
+            start_llm_slot(model="modello-sconosciuto", device="gpu")
+            self.assertEqual(state.slots["llm"].total_layers, 32)
 
-            # Gemma 4 12B -> 48 layers
-            start_llm_slot(model="gemma4-12b", device="gpu")
-            self.assertEqual(state.slots["llm"].total_layers, 48)
+    def test_llm_slot_refuses_when_catalog_says_no_memory(self):
+        from runtime.py.catalog import LegacyPlan
 
-            # Llama 3.2 1B -> 26 layers
-            start_llm_slot(model="llama", device="gpu")
-            self.assertEqual(state.slots["llm"].total_layers, 26)
+        class FakeCatalog:
+            def plan_legacy_start(self, model, device, devices):
+                return LegacyPlan(device="gpu", error="memoria insufficiente: servono ~9 GB, liberi 1 GB")
+
+        probe = MagicMock()
+        probe.snapshot.return_value = []
+        with patch("subprocess.Popen") as mock_popen, \
+             patch("runtime.py.control_server.get_catalog", return_value=FakeCatalog()), \
+             patch("runtime.py.control_server.default_probe", return_value=probe):
+            self.assertFalse(start_llm_slot(model="gemma4-12b", device="gpu"))
+            mock_popen.assert_not_called()
+        self.assertEqual(state.slots["llm"].status, "error")
+        self.assertIn("memoria insufficiente", state.slots["llm"].last_error)
 
     def test_detect_arch_supported_qwen(self):
         """Verify detect_arch.py maps qwen, qwen2, and qwen3 to qwen quantizer key."""
