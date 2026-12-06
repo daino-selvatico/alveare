@@ -80,6 +80,7 @@ class Placement:
 _ARCH_FROM_NAME = [("whisper", "whisper"), ("kokoro", "kokoro"), ("audio8", "audio8"), ("gemma4-e4b", "gemma4-e4b"),
                    ("e4b", "gemma4-e4b"), ("gemma4", "gemma4"), ("gemma3", "gemma3"), ("llama", "llama"), ("qwen", "qwen")]
 _TASK_OF_ENGINE = {e: v["task"] for e, v in ENGINES.items()}
+_SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 
 
 def _arch_for(alias: str, cfg: Dict) -> str:
@@ -155,14 +156,31 @@ class Catalog:
             out.append(Model(id=alias, name=cfg.get("name") or alias, task=cfg.get("task") or _TASK_OF_ENGINE[engine],
                              arch=arch, engine=engine, path=str(real), size_mb=size,
                              description=cfg.get("description", ""), hf_model_id=cfg.get("hf_model_id"), extra=extra))
+        names = set()
         for gdir in self.gguf_dirs:
-            for f in sorted(gdir.glob("*.gguf")) if gdir.is_dir() else []:
+            files = (sorted(gdir.glob("*.gguf")) + sorted(gdir.glob("*/*.gguf"))) if gdir.is_dir() else []
+            for f in files:
                 if f.name.startswith(("mmproj", "mtp-")):
                     continue
-                mid = re.sub(r"[^a-z0-9.\-]+", "-", f.stem.lower()).strip("-")
-                out.append(Model(id=mid, name=f.stem, task="text-generation", arch="gguf", engine="llama.cpp",
-                                 path=str(f), size_mb=round(f.stat().st_size / 2**20, 1), source="gguf",
-                                 description="GGUF per llama.cpp (operaio)"))
+                split = _SPLIT_RE.search(f.name)
+                if split and split.group(1) != "00001":
+                    continue  # le parti successive alla prima appartengono allo stesso modello
+                base = f.name[:split.start()] if split else f.stem
+                if base in names:
+                    continue  # stesso modello in più cartelle (es. copia locale e NAS): vince la prima cartella
+                names.add(base)
+                parts = [f]
+                if split:
+                    n = int(split.group(2))
+                    parts = [f.with_name(f"{base}-{i:05d}-of-{n:05d}.gguf") for i in range(1, n + 1)]
+                size = sum(x.stat().st_size for x in parts if x.exists())
+                extra = {"parts": len(parts)} if split else {}
+                if split and not all(x.exists() for x in parts):
+                    extra["incomplete"] = True
+                mid = re.sub(r"[^a-z0-9.\-]+", "-", base.lower()).strip("-")
+                out.append(Model(id=mid, name=base, task="text-generation", arch="gguf", engine="llama.cpp",
+                                 path=str(f), size_mb=round(size / 2**20, 1), source="gguf",
+                                 description="GGUF per llama.cpp (operaio)", extra=extra))
         return out
 
     def get(self, model_id: str) -> Optional[Model]:
@@ -199,6 +217,8 @@ class Catalog:
             if kind == "igpu" and not list((self.root / "kernels" / "gpu").glob("*.spv")):
                 missing.append("shader Vulkan non compilati (tools/build_gpu_shaders.py)")
         if model.engine == "llama.cpp":
+            if model.extra.get("incomplete"):
+                missing.append("GGUF incompleto: mancano alcune parti (download non finito?)")
             b = self.llama_binaries.get(kind)
             if b is None:
                 missing.append(f"nessun llama-server per {kind} configurato (catalog.llama_binaries.{kind})")

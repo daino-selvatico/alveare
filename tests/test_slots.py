@@ -49,6 +49,26 @@ class FakeEngine:
                 "idle_s": None, "idle_unload_s": 900, "last_timings": {}, "last_error": ""}
 
 
+class FakeService:
+    """Come WorkerService: la scelta del modello usa la vera `WorkerConfig.for_model`."""
+    def __init__(self, cfg):
+        self.base_cfg = self.cfg = cfg
+        self.engine = FakeEngine()
+        self.switched = []
+
+    def use_model(self, path):
+        if self.engine.serial.locked():
+            raise RuntimeError("l'operaio sta lavorando a una richiesta")
+        new = self.base_cfg.for_model(path)
+        changed = Path(new.model_path).resolve() != Path(self.cfg.model_path).resolve()
+        if changed:
+            self.switched.append(Path(path).name)
+            if self.engine.alive:
+                self.engine.stop()
+        self.cfg = new
+        return changed
+
+
 def make_manager(tmp_path, devices=None):
     cat = make_repo(tmp_path)
     # whisper turbo come lo crea il setup: alias + id Hugging Face nel config
@@ -71,7 +91,7 @@ def make_manager(tmp_path, devices=None):
 
     gguf = next((tmp_path / "gguf").glob("Qwen*.gguf"))
     from runtime.py.worker_engine import WorkerConfig
-    svc = SimpleNamespace(cfg=WorkerConfig(model_path=str(gguf)), engine=FakeEngine())
+    svc = FakeService(WorkerConfig(model_path=str(gguf)))
     mgr = SlotManager(slots=slots, starters={s: starter(s) for s in ("llm", "stt", "tts")},
                       stopper=lambda sid: calls.append((sid, "stop")), worker_getter=lambda: svc,
                       catalog_getter=lambda: cat, devices_getter=lambda: [dict(x) for x in (devices or DEVS)],
@@ -167,12 +187,26 @@ def test_operaio_load_and_unload(tmp_path):
     assert mgr.unload("operaio").status == "stopped"
 
 
-def test_operaio_refuses_unprofiled_gguf(tmp_path):
+def test_operaio_switches_model(tmp_path):
+    """Un altro GGUF (anche diviso in parti, con sidecar MTP) si carica cambiando il modello dell'operaio."""
     mgr, _, _, svc = make_manager(tmp_path)
-    svc.cfg.model_path = "/altro/modello.gguf"
-    with pytest.raises(SlotError) as e:
-        mgr.load("operaio", "qwen3.6-35b-a3b-ud-q4-k-xl")
-    assert e.value.status == 409 and "worker.profiles" in e.value.reasons[0]
+    q4 = tmp_path / "gguf" / "Qwen4-35B-A3B"
+    q4.mkdir()
+    for i, gb in ((1, 0), (2, 28), (3, 5)):
+        with open(q4 / f"Qwen4-35B-A3B-Q4_K_M-0000{i}-of-00003.gguf", "wb") as f:
+            f.truncate(gb * 2**30)
+    (q4 / "mtp-Qwen4-35B-A3B-Q8_0.gguf").write_text("")
+    mgr.load("operaio", "qwen3.6-35b-a3b-ud-q4-k-xl", "cuda0")
+    assert svc.engine.ensured == ["fast"] and svc.switched == []
+    v = mgr.load("operaio", "qwen4-35b-a3b-q4-k-m", "cuda0")
+    assert svc.switched == ["Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"] and svc.engine.stopped == 1
+    assert svc.engine.ensured == ["fast", "auto"]  # mai misurato: profilo prudente
+    assert v.model == "qwen4-35b-a3b-q4-k-m" and v.status == "running"
+    # durante una richiesta non si cambia modello
+    with svc.engine.serial:
+        with pytest.raises(SlotError) as e:
+            mgr.load("operaio", "qwen3.6-35b-a3b-ud-q4-k-xl")
+        assert e.value.status == 409
     with pytest.raises(SlotError) as e:
         mgr.load("operaio", "gemma4-e4b")  # non è un GGUF
     assert e.value.status == 409

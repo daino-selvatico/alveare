@@ -53,8 +53,17 @@ def get_worker_service() -> WorkerService:
                 cfg = json.loads(CONFIG_FILE.read_text()).get("worker", {}) if CONFIG_FILE.exists() else {}
             except Exception as e:
                 print(f"[ControlServer] config operaio non leggibile, uso i default: {e}")
-            _worker_service = WorkerService(cfg, log=lambda m: append_log(m))
+            _worker_service = WorkerService(cfg, log=lambda m: append_log(m), on_model_change=_save_worker_model)
         return _worker_service
+
+
+def _save_worker_model(path: str) -> None:
+    """Ricorda il GGUF scelto per l'operaio (sezione "worker" di .alveare_config.json)."""
+    cfg = json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
+    cfg.setdefault("worker", {})["active_model"] = path
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2))
+    tmp.replace(CONFIG_FILE)
 
 
 app.include_router(create_worker_router(lambda: get_worker_service()))

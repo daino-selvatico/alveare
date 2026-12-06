@@ -82,6 +82,38 @@ Chiave `worker` in `.alveare_config.json` (tutto opzionale; default in `WorkerCo
 
 Il modello deve stare su disco locale: dal NAS (SMB) il caricamento richiede ~10 minuti invece di ~30 s.
 
+### Più modelli
+
+L'operaio può servire qualsiasi GGUF del catalogo: si sceglie caricando lo slot `operaio`
+(`POST /api/v1/slots/operaio/load {"model": "<id>"}`). Il server acceso viene fermato e il prossimo avvio usa il
+nuovo modello; la scelta resta in `worker.active_model` anche dopo un riavvio di alveare. Durante una richiesta
+o una delega il cambio viene rifiutato (409).
+
+Il catalogo cerca i GGUF nelle cartelle `catalog.gguf_dirs` (default `~/models/llm`) e in una loro sottocartella;
+un GGUF diviso (`x-00001-of-00003.gguf`) è un solo modello, con la dimensione di tutte le parti. Se lo stesso file
+è in più cartelle vince la prima, così una copia locale ha la precedenza su quella del NAS:
+
+```json
+{"catalog": {"gguf_dirs": ["/home/daino/models/llm", "/mnt/ProgettiNas/llm-bench/models"]}}
+```
+
+Impostazioni per modello, per nome del file (la prima parte se diviso), in `worker.models` sopra i preset di
+`MODEL_PRESETS` (`worker_engine.py`):
+
+```json
+{"worker": {"models": {"Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf": {
+  "default_profile": "fast",
+  "ram_gb": 14, "load_mode": "mmap", "extra": ["--lazy-mode", "on"],
+  "profiles": {"fast": {"ctx": 65536, "ncmoe": 20, "mtp": true}}
+}}}}
+```
+
+* Un modello mai misurato riceve il profilo prudente `auto` (contesto 32k, `--fit on`, niente MTP).
+* Con un profilo `mtp: true`, un sidecar `mtp-*.gguf` nella cartella del modello viene passato con `-md`
+  (o si indica con `mtp_model`).
+* `ram_gb` sostituisce la stima della RAM dalla dimensione dei file: serve per i modelli con tensori caricati
+  dal disco su richiesta (tabelle PLE), che pesano su disco più di quanto occupano in RAM.
+
 ## Uso da Claude Code
 
 ```bash

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
@@ -43,10 +44,40 @@ class DelegateRequest(BaseModel):
 
 
 class WorkerService:
-    def __init__(self, cfg_dict: Optional[Dict[str, Any]], log: Callable[[str], None]):
-        self.cfg = WorkerConfig.from_dict(cfg_dict)
+    def __init__(self, cfg_dict: Optional[Dict[str, Any]], log: Callable[[str], None],
+                 on_model_change: Optional[Callable[[str], None]] = None):
+        """`cfg_dict` è la sezione "worker" della configurazione; `active_model` (se c'è) è il GGUF scelto
+        l'ultima volta, `on_model_change` lo salva quando si cambia modello."""
+        cfg_dict = dict(cfg_dict or {})
+        active = cfg_dict.pop("active_model", None)
+        self.base_cfg = WorkerConfig.from_dict(cfg_dict)
+        self.cfg = self.base_cfg
+        self.log = log
+        self.on_model_change = on_model_change
+        if active and Path(active).exists():
+            try:
+                self.cfg = self.base_cfg.for_model(active)
+            except WorkerError as e:
+                log(f"[Operaio] modello salvato non utilizzabile ({e}): uso {self.base_cfg.model_path}")
         self.engine = WorkerEngine(self.cfg, log=log)
         self.delegates = DelegateManager(self.engine.chat, log=log)
+
+    def use_model(self, path: str) -> bool:
+        """Sceglie il GGUF servito dall'operaio. Rifiuta mentre sta lavorando (la richiesta in corso verrebbe
+        troncata). Restituisce True se il modello è cambiato."""
+        if self.engine.serial.locked():
+            raise WorkerError("l'operaio sta lavorando a una richiesta: riprova quando ha finito")
+        new = self.base_cfg.for_model(path)
+        changed = self.engine.use_config(new)
+        self.cfg = new
+        if changed:
+            self.log(f"[Operaio] modello: {Path(path).name} (profili: {', '.join(new.profiles)})")
+            if self.on_model_change:
+                try:
+                    self.on_model_change(str(path))
+                except Exception as e:  # salvare la scelta non deve impedire il cambio
+                    self.log(f"[Operaio] scelta del modello non salvata: {e}")
+        return changed
 
     async def chat_completions(self, body: Dict[str, Any]):
         engine = self.engine

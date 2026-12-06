@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from runtime.py.worker_engine import (  # noqa: E402
-    Profile, WorkerConfig, WorkerEngine, WorkerError, build_command, check_ram, choose_profile, estimate_tokens)
+    Profile, WorkerConfig, WorkerEngine, WorkerError, build_command, check_ram, choose_profile, estimate_tokens,
+    find_sidecars, model_parts, model_size_gb, ram_required_gb)
 from runtime.py.delegate import DelegateManager, Toolbox, DEFAULT_ALLOWED_COMMANDS  # noqa: E402
 
 FAKE = ROOT / "tests" / "fixtures" / "fake_llama_server.py"
@@ -96,6 +97,71 @@ def test_check_ram(tmp_path):
         check_ram(cfg, 15.0)
 
 
+def _split_model(d: Path, sizes_gb=(0, 28, 5)) -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    n = len(sizes_gb)
+    for i, gb in enumerate(sizes_gb, 1):
+        with open(d / f"Qwen4-35B-A3B-Q4_K_M-{i:05d}-of-{n:05d}.gguf", "wb") as f:
+            f.truncate(int(gb * 1e9))
+    return d / f"Qwen4-35B-A3B-Q4_K_M-00001-of-{n:05d}.gguf"
+
+
+def test_split_gguf_parts_size_and_sidecars(tmp_path):
+    first = _split_model(tmp_path / "q4")
+    assert [p.name for p in model_parts(str(first))] == [
+        f"Qwen4-35B-A3B-Q4_K_M-0000{i}-of-00003.gguf" for i in (1, 2, 3)]
+    assert round(model_size_gb(str(first))) == 33  # tutte le parti, non solo la prima (che pesa pochi KB)
+    assert find_sidecars(str(first)) == {}
+    (tmp_path / "q4" / "mtp-Qwen4-35B-A3B-Q4_0.gguf").write_text("")
+    (tmp_path / "q4" / "mtp-Qwen4-35B-A3B-Q8_0.gguf").write_text("")
+    (tmp_path / "q4" / "mmproj-Qwen4-35B-A3B-Q8_0.gguf").write_text("")
+    sc = find_sidecars(str(first))
+    assert sc["mtp"].endswith("mtp-Qwen4-35B-A3B-Q8_0.gguf") and sc["mmproj"].endswith("mmproj-Qwen4-35B-A3B-Q8_0.gguf")
+    # cartella con più modelli: niente abbinamenti a caso
+    (tmp_path / "q4" / "altro.gguf").write_text("")
+    assert find_sidecars(str(first)) == {}
+
+
+def test_for_model_presets_generic_and_overrides(tmp_path):
+    base = WorkerConfig.from_dict({"use_scope": False, "nice": 0})
+    # il modello di base tiene i suoi profili misurati
+    assert base.for_model(base.model_path) is base
+    # un altro file con lo stesso nome del preset Qwen3.6 (es. la copia sul NAS) eredita i profili misurati
+    nas = tmp_path / "nas" / "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    nas.parent.mkdir()
+    nas.write_text("")
+    c = base.for_model(str(nas))
+    assert set(c.profiles) == {"fast", "long"} and c.default_profile == "fast" and c.profiles["fast"].ncmoe == 28
+    # mai misurato: profilo prudente con --fit e senza MTP
+    first = _split_model(tmp_path / "q4")
+    (tmp_path / "q4" / "mtp-Qwen4-35B-A3B-Q8_0.gguf").write_text("")
+    g = base.for_model(str(first))
+    assert list(g.profiles) == ["auto"] and g.mtp_model is None and g.model_path == str(first)
+    cmd = build_command(g, g.profiles["auto"], scope_available=False)
+    assert cmd[cmd.index("--fit") + 1] == "on" and "--spec-type" not in cmd and cmd[cmd.index("-m") + 1] == str(first)
+    assert base.model_path != str(first) and list(base.profiles) == ["fast", "long"]  # la base non cambia
+    # impostazioni dalla configurazione: profili, RAM dichiarata, mmap, sidecar MTP trovato da solo
+    cfg = WorkerConfig.from_dict({"use_scope": False, "nice": 0, "models": {first.name: {
+        "default_profile": "fast", "ram_gb": 14, "load_mode": "mmap", "extra": ["--lazy-mode", "on"],
+        "profiles": {"fast": {"ctx": 65536, "ncmoe": 20, "mtp": True}}}}})
+    q = cfg.for_model(str(first))
+    assert q.default_profile == "fast" and ram_required_gb(q) == 14 and q.mtp_model.endswith("mtp-Qwen4-35B-A3B-Q8_0.gguf")
+    cmd = build_command(q, q.profiles["fast"], scope_available=False)
+    assert cmd[cmd.index("-md") + 1] == q.mtp_model and "draft-mtp" in cmd
+    assert cmd[cmd.index("-lm") + 1] == "mmap" and cmd[cmd.index("--lazy-mode") + 1] == "on"
+    assert cmd[cmd.index("-ncmoe") + 1] == "20"
+    with pytest.raises(WorkerError, match="profilo di default"):
+        WorkerConfig.from_dict({"models": {first.name: {"default_profile": "x"}}}).for_model(str(first))
+
+
+def test_ram_check_counts_all_parts(tmp_path):
+    first = _split_model(tmp_path / "q4")
+    cfg = WorkerConfig.from_dict({"vram_gb": 11, "ram_margin_gb": 6}).for_model(str(first))
+    assert round(ram_required_gb(cfg)) == 24  # 33 GB - 11 in VRAM + 2
+    with pytest.raises(WorkerError, match="RAM insufficiente"):
+        check_ram(cfg, 25.0)
+
+
 # ----------------------------------------------------------------------------- motore (finto llama-server)
 
 def test_engine_start_chat_switch_and_stop(tmp_path):
@@ -113,6 +179,40 @@ def test_engine_start_chat_switch_and_stop(tmp_path):
     finally:
         eng.shutdown()
     assert eng.status_dict()["status"] == "stopped" and eng.process is None
+
+
+def test_service_switches_model_and_remembers(tmp_path):
+    from runtime.py.worker_api import WorkerService
+    base = _cfg(tmp_path)
+    other = tmp_path / "altro" / "Altro-7B-Q4_K_M.gguf"
+    other.parent.mkdir()
+    other.write_bytes(b"\0" * 1024)
+    saved = []
+    d = {k: getattr(base, k) for k in ("binary", "model_path", "port", "use_scope", "nice", "vram_gb",
+                                        "ram_margin_gb", "startup_timeout_s", "idle_unload_s")}
+    svc = WorkerService(d, log=lambda m: None, on_model_change=saved.append)
+    svc.engine.mem_available = lambda: 64.0
+    try:
+        svc.engine.ensure(svc.cfg.profiles["fast"])
+        pid = svc.engine.process.pid
+        assert svc.use_model(str(other)) is True
+        assert not svc.engine.is_alive() and svc.engine.status == "stopped"  # il server vecchio è fermato
+        assert saved == [str(other)] and svc.cfg.default_profile == "auto"
+        svc.engine.ensure(svc.cfg.profiles["auto"])
+        assert svc.engine.process.pid != pid and svc.engine.status_dict()["model"] == other.name
+        assert svc.use_model(str(other)) is False and saved == [str(other)]  # stesso modello: niente da fare
+        with svc.engine.serial:
+            with pytest.raises(WorkerError, match="sta lavorando"):
+                svc.use_model(base.model_path)
+    finally:
+        svc.engine.shutdown()
+    # al riavvio di alveare riparte dal modello scelto
+    svc2 = WorkerService({**d, "active_model": str(other)}, log=lambda m: None)
+    assert svc2.cfg.model_path == str(other) and svc2.base_cfg.model_path == base.model_path
+    svc2.engine.shutdown()
+    svc3 = WorkerService({**d, "active_model": "/sparito.gguf"}, log=lambda m: None)
+    assert svc3.cfg.model_path == base.model_path  # file non più presente: si torna al modello di base
+    svc3.engine.shutdown()
 
 
 def test_engine_refuses_when_ram_low(tmp_path):
