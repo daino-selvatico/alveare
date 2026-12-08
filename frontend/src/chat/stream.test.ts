@@ -23,6 +23,8 @@ describe('splitThinking', () => {
     ['<think>a</think>b', 'a', 'b'],
     ['<thought>a</thought>b', 'a', 'b'],
     ['<|channel>thought\na<channel|>b', 'a', 'b'],
+    ['<|channel>thought\n<|channel>thought\n<channel|>risposta', '', 'risposta'],
+    ['<|channel>thought\nthought\nragiono<channel|>risposta', 'ragiono', 'risposta'],
     ['<think>ancora in corso', 'ancora in corso', ''],
     ['solo testo', '', 'solo testo'],
   ])('%s', (input, thinking, text) => expect(splitThinking(input)).toEqual({ thinking, text }))

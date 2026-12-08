@@ -23,19 +23,23 @@ using namespace alveare;
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::cerr << "Usage: alveare_runtime <model_dir> <manifest.json> [port] [--device npu|cpu|gpu]\n";
+        std::cerr << "Usage: alveare_runtime <model_dir> <manifest.json> [port] [--device npu|cpu|gpu] [--host ADDR]\n";
         return 1;
     }
 
     std::string model_dir = argv[1];
     std::string manifest_path = argv[2];
     int port = 8080;
+    // No authentication here: the control server is the only entry point from the network.
+    std::string host = "127.0.0.1";
     std::string device_str = "npu";
 
     for (int i = 3; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--device" && i + 1 < argc) {
             device_str = argv[++i];
+        } else if (arg == "--host" && i + 1 < argc) {
+            host = argv[++i];
         } else if (arg.rfind("--device=", 0) == 0) {
             device_str = arg.substr(9);
         } else if (arg[0] != '-') {
@@ -362,7 +366,7 @@ int main(int argc, char** argv) {
         ApiServer server(generator,
                          vision_embedder.is_loaded() ? &vision_embedder : nullptr,
                          audio_embedder.is_loaded() ? &audio_embedder : nullptr);
-        server.start(port);
+        server.start(port, host);
         
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";

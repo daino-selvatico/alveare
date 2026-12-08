@@ -60,7 +60,14 @@ static inline void append_escaped_json(std::string& out, const std::string& s) {
     }
 }
 
-void ApiServer::start(int port) {
+// With thinking off, Gemma may still open a (usually empty) reasoning channel: it is not part of the answer.
+static bool hide_channel(const std::string& token, bool& in_channel) {
+    if (token == "<|channel>") in_channel = true;
+    else if (token == "<channel|>") { in_channel = false; return true; }
+    return in_channel;
+}
+
+void ApiServer::start(int port, const std::string& host) {
     httplib::Server svr;
     svr_ptr_ = &svr;
     g_active_server = &svr;
@@ -360,7 +367,9 @@ void ApiServer::start(int port) {
                             sink.write(sse_buf.c_str(), sse_buf.size());
                         }
 
+                        bool in_channel = false;
                         GenerationStats stats = generator_.generate(prompt, params, [&](const std::string& token) {
+                            if (!enable_thinking && hide_channel(token, in_channel)) return true;
                             if (sink.is_writable && !sink.is_writable()) return false;
                             sse_buf.clear();
                             sse_buf += prefix;
@@ -389,7 +398,9 @@ void ApiServer::start(int port) {
                 if (is_gemma4 && enable_thinking) {
                     full_response = "<|channel>thought\n";
                 }
+                bool in_channel = false;
                 GenerationStats stats = generator_.generate(prompt, params, [&](const std::string& token) {
+                    if (!enable_thinking && hide_channel(token, in_channel)) return true;
                     full_response += token;
                     return true;
                 }, all_visual_embeddings, all_audio_embeddings);
@@ -433,8 +444,8 @@ void ApiServer::start(int port) {
     svr.set_write_timeout(3600, 0);
     svr.set_idle_interval(3600, 0);
 
-    std::cout << "Starting OpenAI compatible API server on port " << port << "...\n";
-    svr.listen("0.0.0.0", port);
+    std::cout << "Starting OpenAI compatible API server on " << host << ":" << port << "...\n";
+    svr.listen(host, port);
     svr_ptr_ = nullptr;
     g_active_server = nullptr;
 }

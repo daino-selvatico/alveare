@@ -92,8 +92,15 @@ GemmaTokenizer::GemmaTokenizer(const std::string& tokenizer_json_path) {
               [](const Special& a, const Special& b) { return a.content.size() > b.content.size(); });
     turn_end_id_ = turn_end_id;
 
-    // Detect byte-level BPE (e.g. Qwen / GPT-2) where space is 'Ġ' (\xc4\xa0)
-    if (vocab_.find("\xc4\xa0") != vocab_.end()) {
+    // Detect byte-level BPE (Qwen / GPT-2), where pieces start with 'Ġ' (\xc4\xa0) instead of '▁'.
+    // The lone 'Ġ' character is not enough: it is an ordinary letter (Maltese) in Gemma's vocabulary too,
+    // and treating Gemma as byte-level corrupts both the prompt and the answer.
+    size_t byte_level = 0, spaced = 0;
+    for (const auto& kv : vocab_) {
+        if (kv.first.compare(0, 2, "\xc4\xa0") == 0) ++byte_level;
+        else if (kv.first.compare(0, 3, kSpaceMarker) == 0) ++spaced;
+    }
+    if (byte_level > spaced) {
         is_byte_bpe_ = true;
         std::vector<int> bs;
         for (int b = '!'; b <= '~'; ++b) bs.push_back(b);
@@ -227,7 +234,12 @@ std::vector<int> GemmaTokenizer::encode(const std::string& text, bool add_bos) c
 
 std::string GemmaTokenizer::decode(int token) const {
     if (token < 0 || token >= static_cast<int>(id_to_token_.size())) return "";
-    if (token < static_cast<int>(is_special_id_.size()) && is_special_id_[token]) return ""; // never render special tokens
+    if (token < static_cast<int>(is_special_id_.size()) && is_special_id_[token]) {
+        // Special tokens are not text, except the channel delimiters: without them clients cannot tell
+        // where the reasoning ends and the answer begins.
+        const std::string& s = id_to_token_[token];
+        return (s == "<|channel>" || s == "<channel|>") ? s : "";
+    }
     const std::string& t = id_to_token_[token];
 
     if (is_byte_bpe_) {

@@ -15,7 +15,7 @@ public:
     void set_audio_embedder(AudioEmbedder* ae) { audio_embedder_ = ae; }
 
     // Starts the HTTP server on the specified port.
-    void start(int port);
+    void start(int port, const std::string& host = "127.0.0.1");
     
     // Stops the HTTP server.
     void stop();
