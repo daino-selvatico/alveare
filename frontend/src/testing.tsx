@@ -31,7 +31,7 @@ export function mockApi(routes: Record<string, unknown>): Call[] {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
     const path = new URL(url, window.location.origin).pathname
     const method = init.method ?? 'GET'
-    calls.push({ method, path, body: init.body ? JSON.parse(String(init.body)) : undefined })
+    calls.push({ method, path, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body })
     const hit = routes[`${method} ${path}`]
     const [status, data] = Array.isArray(hit) && typeof hit[0] === 'number' ? (hit as [number, unknown]) : [hit === undefined ? 404 : 200, hit ?? { detail: `manca ${path}` }]
     return new Response(JSON.stringify(data), { status })

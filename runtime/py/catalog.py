@@ -34,6 +34,15 @@ ENGINES: Dict[str, Dict] = {
                   "devices": {"cuda": "llama.cpp-cuda", "igpu": "llama.cpp-vulkan"}},
 }
 
+# engine TTS -> voci pronte; `cloning`: accetta anche una registrazione da imitare
+VOICES: Dict[str, List[Dict[str, str]]] = {
+    "kokoro": [{"id": "if_sara", "name": "Sara", "language": "it"}, {"id": "im_nicola", "name": "Nicola", "language": "it"},
+               {"id": "af_heart", "name": "Heart", "language": "en"}],
+    "audio8": [{"id": "valeria", "name": "Valeria", "language": "it"}, {"id": "daino", "name": "Daino", "language": "it"},
+               {"id": "narratore", "name": "Narratore", "language": "it"}],
+}
+CLONING = {"audio8"}
+
 # architettura -> engine
 ARCH_ENGINE = {"gemma4": "alveare", "gemma4-e4b": "alveare", "gemma3": "alveare", "llama": "alveare",
                "qwen": "alveare", "whisper": "whisper", "kokoro": "kokoro", "audio8": "audio8", "gguf": "llama.cpp"}
@@ -191,6 +200,9 @@ class Catalog:
             layers = cfg.get("num_hidden_layers") or (cfg.get("text_config") or {}).get("num_hidden_layers")
             if isinstance(layers, int) and layers > 0:
                 extra["layers"] = layers
+            if engine in VOICES:
+                extra["voices"] = [dict(v) for v in VOICES[engine]]
+                extra["cloning"] = engine in CLONING
             out.append(Model(id=alias, name=cfg.get("name") or alias, task=cfg.get("task") or _TASK_OF_ENGINE[engine],
                              arch=arch, engine=engine, path=str(real), size_mb=size,
                              description=cfg.get("description", ""), hf_model_id=cfg.get("hf_model_id"), extra=extra))

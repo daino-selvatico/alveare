@@ -354,3 +354,10 @@ def test_disk_scanning_routes_do_not_block_the_loop(module, name):
     import importlib
     fn = getattr(importlib.import_module(f"runtime.py.server.{module}"), name)
     assert not asyncio.iscoroutinefunction(fn)
+
+
+def test_tts_models_describe_their_voices(tmp_path):
+    by_id = {m.id: m for m in make_repo(tmp_path).models()}
+    tts = by_id["kokoro-82m"].extra
+    assert tts["voices"][0] == {"id": "if_sara", "name": "Sara", "language": "it"} and tts["cloning"] is False
+    assert "voices" not in by_id["gemma4-e4b"].extra

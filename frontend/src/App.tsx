@@ -18,12 +18,12 @@ import Hive from './views/Hive'
 type Loose = ComponentType<any>
 const legacy = (load: () => Promise<{ default: unknown }>) => lazy(load as () => Promise<{ default: Loose }>)
 const Models = lazy(() => import('./views/Models'))
+const Audio = lazy(() => import('./views/Audio'))
 const Chat = lazy(() => import('./views/Chat'))
 const Benchmarks = lazy(() => import('./views/Benchmarks'))
 const Logs = lazy(() => import('./views/Logs'))
 const Worker = lazy(() => import('./views/Worker'))
 const Settings = lazy(() => import('./views/Settings'))
-const Audio = legacy(() => import('./components/AudioPlayground.jsx'))
 const Live = legacy(() => import('./components/LiveStudio.jsx'))
 const ErrorBoundary = ErrorBoundaryJsx as unknown as Loose
 const Shortcuts = KeyboardShortcutsJsx as unknown as Loose
@@ -39,7 +39,7 @@ const NAV: { route: Route; Icon: typeof Cog; main: boolean }[] = [
   { route: 'logs', Icon: Terminal, main: false },
   { route: 'settings', Icon: Cog, main: false },
 ]
-const NEEDS_LEGACY: Route[] = ['live', 'audio']
+const NEEDS_LEGACY: Route[] = ['live']
 
 function Jobs({ route }: { route: Route }) {
   const { t } = useT()
@@ -79,7 +79,6 @@ export default function App() {
     document.title = `${t(`route.${route}`)} | Alveare`
   }, [route, t])
 
-  const slots = old.status?.slots
   const common = { apiBase, status: old.status, models: old.models, modelsLoading: old.modelsLoading, onNavigateToControl: () => navigate('hive') }
   return (
     <div className="shell">
@@ -111,7 +110,7 @@ export default function App() {
               {route === 'models' && <Models />}
               {route === 'settings' && <Settings />}
               {route === 'live' && <div className="fill"><Live {...common} /></div>}
-              {route === 'audio' && <div className="fill"><Audio {...common} activeModel={slots?.stt?.model || ''} isServerRunning={slots?.stt?.status === 'running' || slots?.tts?.status === 'running'} /></div>}
+              {route === 'audio' && <Audio />}
               {route === 'logs' && <Logs />}
               {route === 'worker' && <Worker />}
               {route === 'benchmarks' && <Benchmarks />}
