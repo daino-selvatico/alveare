@@ -1,30 +1,27 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
 import { BarChart2, Boxes, HardHat, Hexagon, Menu, MessageSquare, Radio, Settings as Cog, Terminal, Volume2 } from 'lucide-react'
-import { apiBase } from './api/client'
 import ErrorBoundaryJsx from './components/ErrorBoundary.jsx'
 import KeyboardShortcutsJsx from './components/KeyboardShortcutsModal.jsx'
 import { open as openChat } from './chat/store'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts.js'
 import { useT } from './i18n'
 import { hive, useHive } from './state/hive'
-import { useLegacyStatus } from './state/legacyStatus'
 import { startModels } from './state/models'
 import { navigate, useRoute, type Route } from './state/route'
 import { Toasts } from './ui/toast'
 import Hive from './views/Hive'
 
-// le viste non ancora rifatte sono JSX senza tipi
+// componenti ancora in JSX, senza tipi
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Loose = ComponentType<any>
-const legacy = (load: () => Promise<{ default: unknown }>) => lazy(load as () => Promise<{ default: Loose }>)
 const Models = lazy(() => import('./views/Models'))
 const Audio = lazy(() => import('./views/Audio'))
 const Chat = lazy(() => import('./views/Chat'))
 const Benchmarks = lazy(() => import('./views/Benchmarks'))
+const Live = lazy(() => import('./views/Live'))
 const Logs = lazy(() => import('./views/Logs'))
 const Worker = lazy(() => import('./views/Worker'))
 const Settings = lazy(() => import('./views/Settings'))
-const Live = legacy(() => import('./components/LiveStudio.jsx'))
 const ErrorBoundary = ErrorBoundaryJsx as unknown as Loose
 const Shortcuts = KeyboardShortcutsJsx as unknown as Loose
 
@@ -39,7 +36,6 @@ const NAV: { route: Route; Icon: typeof Cog; main: boolean }[] = [
   { route: 'logs', Icon: Terminal, main: false },
   { route: 'settings', Icon: Cog, main: false },
 ]
-const NEEDS_LEGACY: Route[] = ['live']
 
 function Jobs({ route }: { route: Route }) {
   const { t } = useT()
@@ -67,7 +63,6 @@ export default function App() {
   const [more, setMore] = useState(false)
   const [help, setHelp] = useState(false)
   useKeyboardShortcuts({ onNewConversation: newChat, onToggleShortcutsHelp: () => setHelp((h) => !h), onEscape: undefined })
-  const old = useLegacyStatus(NEEDS_LEGACY.includes(route))
 
   useEffect(() => {
     hive.start()
@@ -79,7 +74,6 @@ export default function App() {
     document.title = `${t(`route.${route}`)} | Alveare`
   }, [route, t])
 
-  const common = { apiBase, status: old.status, models: old.models, modelsLoading: old.modelsLoading, onNavigateToControl: () => navigate('hive') }
   return (
     <div className="shell">
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus() }}>{t('shell.skip')}</a>
@@ -109,7 +103,7 @@ export default function App() {
               {route === 'chat' && <Chat />}
               {route === 'models' && <Models />}
               {route === 'settings' && <Settings />}
-              {route === 'live' && <div className="fill"><Live {...common} /></div>}
+              {route === 'live' && <Live />}
               {route === 'audio' && <Audio />}
               {route === 'logs' && <Logs />}
               {route === 'worker' && <Worker />}
