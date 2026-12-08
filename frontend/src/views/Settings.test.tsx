@@ -24,7 +24,7 @@ describe('Settings', () => {
     expect(await screen.findByText('ABCD-EFGH')).toBeTruthy()
     expect(screen.getByRole('img', { name: /QR/ })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Scollega' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Scollega' }))
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/v1/tokens/t1')).toBe(true))
   })
 
