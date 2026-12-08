@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from runtime.py.contracts import LIVE_PROTOCOL
 from runtime.py.live_orchestrator import LiveSession
 from runtime.py.version import __version__ as ALVEARE_VERSION
 from runtime.py.worker_api import WORKER_MODEL_NAMES
@@ -560,6 +561,7 @@ async def websocket_live_endpoint(websocket: WebSocket):
 
         await send_event({
             "event": "live_connected",
+            "protocol": LIVE_PROTOCOL,
             "session_id": session_id,
             "hardware_profile": {
                 "llm": {"model": session.llm_model, "device": llm_slot.device, "status": llm_slot.status},

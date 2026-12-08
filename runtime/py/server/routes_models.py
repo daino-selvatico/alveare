@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from runtime.py import contracts
 from runtime.py.jobs import Job
 from tools.setup_model import SUPPORTED_MODELS
 from runtime.py.server.context import ROOT_DIR, append_log, get_slot_manager, job_registry, setup_state, state
@@ -484,7 +485,7 @@ async def npu_check():
     }
 
 
-@router.post("/api/v1/models", status_code=202, tags=["v1"])
+@router.post("/api/v1/models", status_code=202, tags=["v1"], responses=contracts.doc(contracts.JobResponse, 202))
 async def v1_install_model(req: ModelSetupRequest):
     """Installa un modello: risponde subito con il job da seguire (GET /api/v1/jobs/{id} o /ws/state)."""
     if setup_state.is_running:
@@ -493,7 +494,7 @@ async def v1_install_model(req: ModelSetupRequest):
     return {"job": start_setup_job(req).as_dict()}
 
 
-@router.delete("/api/v1/models/{model_id}", tags=["v1"])
+@router.delete("/api/v1/models/{model_id}", tags=["v1"], responses=contracts.doc(contracts.ModelDeleted))
 async def v1_delete_model(model_id: str):
     busy = [v for v in await run_in_threadpool(get_slot_manager().list)
             if v.model == model_id and v.status in ("starting", "running")]

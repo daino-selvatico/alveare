@@ -10,11 +10,16 @@ fastapi
 uvicorn
 pydantic
 python-multipart
+websockets  # senza, uvicorn rifiuta i WebSocket (/ws/*)
+httpx
 
 # Numerics / weights
 numpy
 ml_dtypes
 gguf
+
+# Audio (TTS, modalità live)
+soundfile
 
 # Tokenizers / chat templates (transformers is used for tokenization only)
 transformers

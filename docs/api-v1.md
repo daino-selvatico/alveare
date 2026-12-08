@@ -131,3 +131,8 @@ Snapshot iniziale e poi eventi: vedi `docs/protocols/state.md`.
 - `GET /api/v1/catalog`: modelli installabili, con `engine`, `task`, `device_kinds` e `installed`.
 - `GET /api/v1/engines`: la tabella degli engine.
 - `GET /api/version`: versione e `api_v1: true`.
+
+## Contratti
+
+Lo schema di risposte e messaggi è in `docs/contracts/` (generato). Se cambi una risposta, aggiorna
+`runtime/py/contracts.py` ed esegui `python tools/export_contracts.py && npm --prefix frontend run gen:api`.

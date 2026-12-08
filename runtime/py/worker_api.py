@@ -11,6 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from runtime.py import contracts as c
 from runtime.py.delegate import DEFAULT_ALLOWED_COMMANDS, DelegateManager
 from runtime.py.worker_engine import WorkerConfig, WorkerEngine, WorkerError
 
@@ -119,11 +120,11 @@ class WorkerService:
 def create_worker_router(service_getter: Callable[[], WorkerService]) -> APIRouter:
     r = APIRouter()
 
-    @r.get("/api/worker/status")
+    @r.get("/api/worker/status", responses=c.doc(c.WorkerStatus))
     def worker_status():
         return service_getter().engine.status_dict()
 
-    @r.post("/api/worker/start", dependencies=[Depends(require_local)])
+    @r.post("/api/worker/start", responses=c.doc(c.WorkerStatus), dependencies=[Depends(require_local)])
     async def worker_start(req: WorkerStartRequest):
         svc = service_getter()
         name = req.profile or svc.cfg.default_profile
@@ -135,7 +136,7 @@ def create_worker_router(service_getter: Callable[[], WorkerService]) -> APIRout
             raise HTTPException(503, str(e))
         return svc.engine.status_dict()
 
-    @r.post("/api/worker/stop", dependencies=[Depends(require_local)])
+    @r.post("/api/worker/stop", responses=c.doc(c.WorkerStatus), dependencies=[Depends(require_local)])
     async def worker_stop():
         svc = service_getter()
         await run_in_threadpool(svc.engine.stop)
@@ -149,7 +150,7 @@ def create_worker_router(service_getter: Callable[[], WorkerService]) -> APIRout
             raise HTTPException(400, "body JSON non valido")
         return await service_getter().chat_completions(body)
 
-    @r.post("/api/delegate", dependencies=[Depends(require_local)])
+    @r.post("/api/delegate", responses=c.doc(c.DelegationInfo), dependencies=[Depends(require_local)])
     async def delegate(req: DelegateRequest):
         svc = service_getter()
         try:
@@ -160,11 +161,11 @@ def create_worker_router(service_getter: Callable[[], WorkerService]) -> APIRout
             job = await run_in_threadpool(svc.delegates.wait, job.id, req.wait_s)
         return job.public()
 
-    @r.get("/api/delegate", dependencies=[Depends(require_local)])
+    @r.get("/api/delegate", responses=c.doc(List[c.DelegationInfo]), dependencies=[Depends(require_local)])
     def delegate_list():
         return [j.public() for j in service_getter().delegates.jobs.values()]
 
-    @r.get("/api/delegate/{job_id}", dependencies=[Depends(require_local)])
+    @r.get("/api/delegate/{job_id}", responses=c.doc(c.DelegationInfo), dependencies=[Depends(require_local)])
     def delegate_get(job_id: str, transcript: bool = False):
         job = service_getter().delegates.jobs.get(job_id)
         if not job:

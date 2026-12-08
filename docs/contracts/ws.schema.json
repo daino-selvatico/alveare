@@ -1,0 +1,2320 @@
+{
+ "$defs": {
+  "Device": {
+   "properties": {
+    "backends": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Backends",
+     "type": "array"
+    },
+    "extra": {
+     "additionalProperties": true,
+     "title": "Extra",
+     "type": "object"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "npu",
+      "igpu",
+      "cuda",
+      "cpu"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "measured": {
+     "additionalProperties": {
+      "type": "string"
+     },
+     "title": "Measured",
+     "type": "object"
+    },
+    "memory_free_mb": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Memory Free Mb"
+    },
+    "memory_kind": {
+     "title": "Memory Kind",
+     "type": "string"
+    },
+    "memory_total_mb": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Memory Total Mb"
+    },
+    "memory_used_mb": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Memory Used Mb"
+    },
+    "name": {
+     "title": "Name",
+     "type": "string"
+    },
+    "status": {
+     "enum": [
+      "ok",
+      "missing",
+      "driver_error",
+      "unavailable"
+     ],
+     "title": "Status",
+     "type": "string"
+    },
+    "status_detail": {
+     "title": "Status Detail",
+     "type": "string"
+    },
+    "utilization_percent": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Utilization Percent"
+    }
+   },
+   "required": [
+    "id",
+    "kind",
+    "name",
+    "status",
+    "status_detail",
+    "backends",
+    "memory_total_mb",
+    "memory_used_mb",
+    "memory_free_mb",
+    "memory_kind",
+    "utilization_percent",
+    "measured",
+    "extra"
+   ],
+   "title": "Device",
+   "type": "object"
+  },
+  "JobInfo": {
+   "properties": {
+    "active": {
+     "title": "Active",
+     "type": "boolean"
+    },
+    "cancellable": {
+     "title": "Cancellable",
+     "type": "boolean"
+    },
+    "created": {
+     "title": "Created",
+     "type": "number"
+    },
+    "detail": {
+     "additionalProperties": true,
+     "title": "Detail",
+     "type": "object"
+    },
+    "error": {
+     "title": "Error",
+     "type": "string"
+    },
+    "finished": {
+     "title": "Finished",
+     "type": "number"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "kind": {
+     "title": "Kind",
+     "type": "string"
+    },
+    "private": {
+     "title": "Private",
+     "type": "boolean"
+    },
+    "progress": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Progress"
+    },
+    "status": {
+     "enum": [
+      "queued",
+      "running",
+      "done",
+      "failed",
+      "cancelled",
+      "superseded"
+     ],
+     "title": "Status",
+     "type": "string"
+    },
+    "step": {
+     "title": "Step",
+     "type": "string"
+    },
+    "target": {
+     "title": "Target",
+     "type": "string"
+    },
+    "title": {
+     "title": "Title",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "kind",
+    "target",
+    "title",
+    "status",
+    "active",
+    "progress",
+    "step",
+    "error",
+    "created",
+    "finished",
+    "cancellable",
+    "private",
+    "detail"
+   ],
+   "title": "JobInfo",
+   "type": "object"
+  },
+  "JobRef": {
+   "properties": {
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "private": {
+     "title": "Private",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "id",
+    "private"
+   ],
+   "title": "JobRef",
+   "type": "object"
+  },
+  "LiveAudioChunk": {
+   "properties": {
+    "audio_b64": {
+     "title": "Audio B64",
+     "type": "string"
+    },
+    "chunk_idx": {
+     "title": "Chunk Idx",
+     "type": "integer"
+    },
+    "chunk_latency_ms": {
+     "title": "Chunk Latency Ms",
+     "type": "number"
+    },
+    "duration_sec": {
+     "title": "Duration Sec",
+     "type": "number"
+    },
+    "event": {
+     "const": "audio_chunk",
+     "title": "Event",
+     "type": "string"
+    },
+    "format": {
+     "title": "Format",
+     "type": "string"
+    },
+    "sample_rate": {
+     "title": "Sample Rate",
+     "type": "integer"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    },
+    "ttfa_ms": {
+     "title": "Ttfa Ms",
+     "type": "number"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "chunk_idx",
+    "audio_b64",
+    "format",
+    "sample_rate",
+    "text",
+    "turn_id",
+    "duration_sec",
+    "ttfa_ms",
+    "chunk_latency_ms"
+   ],
+   "title": "LiveAudioChunk",
+   "type": "object"
+  },
+  "LiveAudioIn": {
+   "properties": {
+    "data": {
+     "title": "Data",
+     "type": "string"
+    },
+    "type": {
+     "const": "audio",
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "data"
+   ],
+   "title": "LiveAudioIn",
+   "type": "object"
+  },
+  "LiveClientMessage": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/LiveAudioIn"
+    },
+    {
+     "$ref": "#/$defs/LiveControl"
+    },
+    {
+     "$ref": "#/$defs/LiveConfig"
+    },
+    {
+     "$ref": "#/$defs/LiveRegister"
+    }
+   ],
+   "title": "LiveClientMessage"
+  },
+  "LiveConfig": {
+   "properties": {
+    "settings": {
+     "$ref": "#/$defs/LiveSettingsPatch"
+    },
+    "type": {
+     "enum": [
+      "config",
+      "update_settings"
+     ],
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "settings"
+   ],
+   "title": "LiveConfig",
+   "type": "object"
+  },
+  "LiveConnected": {
+   "properties": {
+    "audio_format": {
+     "title": "Audio Format",
+     "type": "string"
+    },
+    "event": {
+     "const": "live_connected",
+     "title": "Event",
+     "type": "string"
+    },
+    "hardware_profile": {
+     "additionalProperties": {
+      "additionalProperties": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "type": "object"
+     },
+     "title": "Hardware Profile",
+     "type": "object"
+    },
+    "input_sample_rate": {
+     "title": "Input Sample Rate",
+     "type": "integer"
+    },
+    "output_sample_rate": {
+     "title": "Output Sample Rate",
+     "type": "integer"
+    },
+    "protocol": {
+     "title": "Protocol",
+     "type": "integer"
+    },
+    "sample_rate": {
+     "title": "Sample Rate",
+     "type": "integer"
+    },
+    "session_id": {
+     "title": "Session Id",
+     "type": "string"
+    },
+    "settings": {
+     "$ref": "#/$defs/LiveSettings"
+    }
+   },
+   "required": [
+    "event",
+    "protocol",
+    "session_id",
+    "hardware_profile",
+    "sample_rate",
+    "input_sample_rate",
+    "output_sample_rate",
+    "audio_format",
+    "settings"
+   ],
+   "title": "LiveConnected",
+   "type": "object"
+  },
+  "LiveControl": {
+   "properties": {
+    "type": {
+     "enum": [
+      "interrupt",
+      "end_of_speech",
+      "flush",
+      "ping",
+      "heartbeat",
+      "keepalive",
+      "clear_memory",
+      "reset_context",
+      "reset_history"
+     ],
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "title": "LiveControl",
+   "type": "object"
+  },
+  "LiveError": {
+   "properties": {
+    "error": {
+     "title": "Error",
+     "type": "string"
+    },
+    "event": {
+     "const": "error",
+     "title": "Event",
+     "type": "string"
+    }
+   },
+   "required": [
+    "event",
+    "error"
+   ],
+   "title": "LiveError",
+   "type": "object"
+  },
+  "LiveInterrupted": {
+   "properties": {
+    "event": {
+     "const": "interrupted",
+     "title": "Event",
+     "type": "string"
+    },
+    "message": {
+     "default": "",
+     "title": "Message",
+     "type": "string"
+    },
+    "timestamp": {
+     "default": 0,
+     "title": "Timestamp",
+     "type": "number"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "turn_id"
+   ],
+   "title": "LiveInterrupted",
+   "type": "object"
+  },
+  "LiveLlmChunk": {
+   "properties": {
+    "chunk_idx": {
+     "title": "Chunk Idx",
+     "type": "integer"
+    },
+    "event": {
+     "const": "llm_chunk",
+     "title": "Event",
+     "type": "string"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "chunk_idx",
+    "text",
+    "turn_id"
+   ],
+   "title": "LiveLlmChunk",
+   "type": "object"
+  },
+  "LiveMemoryCleared": {
+   "properties": {
+    "event": {
+     "const": "memory_cleared",
+     "title": "Event",
+     "type": "string"
+    },
+    "message": {
+     "title": "Message",
+     "type": "string"
+    },
+    "timestamp": {
+     "title": "Timestamp",
+     "type": "number"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "turn_id",
+    "message",
+    "timestamp"
+   ],
+   "title": "LiveMemoryCleared",
+   "type": "object"
+  },
+  "LivePong": {
+   "properties": {
+    "event": {
+     "const": "pong",
+     "title": "Event",
+     "type": "string"
+    },
+    "timestamp": {
+     "title": "Timestamp",
+     "type": "number"
+    }
+   },
+   "required": [
+    "event",
+    "timestamp"
+   ],
+   "title": "LivePong",
+   "type": "object"
+  },
+  "LiveRegister": {
+   "properties": {
+    "client_id": {
+     "default": "",
+     "title": "Client Id",
+     "type": "string"
+    },
+    "device_name": {
+     "default": "",
+     "title": "Device Name",
+     "type": "string"
+    },
+    "mode": {
+     "default": "",
+     "title": "Mode",
+     "type": "string"
+    },
+    "room": {
+     "default": "",
+     "title": "Room",
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "register_client",
+      "register",
+      "handshake"
+     ],
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "title": "LiveRegister",
+   "type": "object"
+  },
+  "LiveRegistered": {
+   "properties": {
+    "client_id": {
+     "title": "Client Id",
+     "type": "string"
+    },
+    "event": {
+     "const": "client_registered",
+     "title": "Event",
+     "type": "string"
+    },
+    "mode": {
+     "title": "Mode",
+     "type": "string"
+    },
+    "room": {
+     "title": "Room",
+     "type": "string"
+    },
+    "status": {
+     "title": "Status",
+     "type": "string"
+    },
+    "timestamp": {
+     "title": "Timestamp",
+     "type": "number"
+    }
+   },
+   "required": [
+    "event",
+    "client_id",
+    "room",
+    "mode",
+    "status",
+    "timestamp"
+   ],
+   "title": "LiveRegistered",
+   "type": "object"
+  },
+  "LiveServerMessage": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/LiveConnected"
+    },
+    {
+     "$ref": "#/$defs/LiveRegistered"
+    },
+    {
+     "$ref": "#/$defs/LivePong"
+    },
+    {
+     "$ref": "#/$defs/LiveSettingsUpdated"
+    },
+    {
+     "$ref": "#/$defs/LiveMemoryCleared"
+    },
+    {
+     "$ref": "#/$defs/LiveInterrupted"
+    },
+    {
+     "$ref": "#/$defs/LiveSpeechStart"
+    },
+    {
+     "$ref": "#/$defs/LiveSpeechEnd"
+    },
+    {
+     "$ref": "#/$defs/LiveUserTranscript"
+    },
+    {
+     "$ref": "#/$defs/LiveTtft"
+    },
+    {
+     "$ref": "#/$defs/LiveLlmChunk"
+    },
+    {
+     "$ref": "#/$defs/LiveAudioChunk"
+    },
+    {
+     "$ref": "#/$defs/LiveToolStart"
+    },
+    {
+     "$ref": "#/$defs/LiveToolDone"
+    },
+    {
+     "$ref": "#/$defs/LiveToolLegacy"
+    },
+    {
+     "$ref": "#/$defs/LiveTurnComplete"
+    },
+    {
+     "$ref": "#/$defs/LiveTtsError"
+    },
+    {
+     "$ref": "#/$defs/LiveError"
+    }
+   ],
+   "title": "LiveServerMessage"
+  },
+  "LiveSettings": {
+   "properties": {
+    "enable_thinking": {
+     "title": "Enable Thinking",
+     "type": "boolean"
+    },
+    "max_context_turns": {
+     "title": "Max Context Turns",
+     "type": "integer"
+    },
+    "max_tokens": {
+     "title": "Max Tokens",
+     "type": "integer"
+    },
+    "min_silence_duration_s": {
+     "title": "Min Silence Duration S",
+     "type": "number"
+    },
+    "speed": {
+     "title": "Speed",
+     "type": "number"
+    },
+    "temperature": {
+     "title": "Temperature",
+     "type": "number"
+    },
+    "tts_mode": {
+     "enum": [
+      "server",
+      "client"
+     ],
+     "title": "Tts Mode",
+     "type": "string"
+    },
+    "voice": {
+     "title": "Voice",
+     "type": "string"
+    }
+   },
+   "required": [
+    "max_context_turns",
+    "max_tokens",
+    "temperature",
+    "voice",
+    "speed",
+    "min_silence_duration_s",
+    "enable_thinking",
+    "tts_mode"
+   ],
+   "title": "LiveSettings",
+   "type": "object"
+  },
+  "LiveSettingsPatch": {
+   "properties": {
+    "enable_thinking": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Enable Thinking"
+    },
+    "max_context_turns": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Context Turns"
+    },
+    "max_tokens": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Tokens"
+    },
+    "min_silence_duration_s": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Min Silence Duration S"
+    },
+    "speed": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Speed"
+    },
+    "system_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "System Prompt"
+    },
+    "temperature": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Temperature"
+    },
+    "tts_mode": {
+     "anyOf": [
+      {
+       "enum": [
+        "server",
+        "client"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Tts Mode"
+    },
+    "voice": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Voice"
+    }
+   },
+   "title": "LiveSettingsPatch",
+   "type": "object"
+  },
+  "LiveSettingsUpdated": {
+   "properties": {
+    "event": {
+     "const": "settings_updated",
+     "title": "Event",
+     "type": "string"
+    },
+    "settings": {
+     "$ref": "#/$defs/LiveSettings"
+    }
+   },
+   "required": [
+    "event",
+    "settings"
+   ],
+   "title": "LiveSettingsUpdated",
+   "type": "object"
+  },
+  "LiveSpeechEnd": {
+   "properties": {
+    "event": {
+     "const": "vad_speech_end",
+     "title": "Event",
+     "type": "string"
+    },
+    "timestamp": {
+     "title": "Timestamp",
+     "type": "number"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "turn_id",
+    "timestamp"
+   ],
+   "title": "LiveSpeechEnd",
+   "type": "object"
+  },
+  "LiveSpeechStart": {
+   "properties": {
+    "event": {
+     "const": "vad_speech_start",
+     "title": "Event",
+     "type": "string"
+    },
+    "timestamp": {
+     "title": "Timestamp",
+     "type": "number"
+    }
+   },
+   "required": [
+    "event",
+    "timestamp"
+   ],
+   "title": "LiveSpeechStart",
+   "type": "object"
+  },
+  "LiveToolDone": {
+   "properties": {
+    "event": {
+     "const": "tool_call_done",
+     "title": "Event",
+     "type": "string"
+    },
+    "result_summary": {
+     "title": "Result Summary",
+     "type": "string"
+    },
+    "status": {
+     "enum": [
+      "ok",
+      "error"
+     ],
+     "title": "Status",
+     "type": "string"
+    },
+    "summary": {
+     "title": "Summary",
+     "type": "string"
+    },
+    "timestamp": {
+     "title": "Timestamp",
+     "type": "number"
+    },
+    "tool": {
+     "title": "Tool",
+     "type": "string"
+    },
+    "tool_name": {
+     "title": "Tool Name",
+     "type": "string"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "tool",
+    "status",
+    "summary",
+    "tool_name",
+    "result_summary",
+    "turn_id",
+    "timestamp"
+   ],
+   "title": "LiveToolDone",
+   "type": "object"
+  },
+  "LiveToolLegacy": {
+   "description": "Doppioni di tool_call_start/tool_call_done per i client vecchi: i nuovi li ignorano.",
+   "properties": {
+    "event": {
+     "enum": [
+      "tool_call",
+      "tool_call_end"
+     ],
+     "title": "Event",
+     "type": "string"
+    },
+    "result_summary": {
+     "default": "",
+     "title": "Result Summary",
+     "type": "string"
+    },
+    "status": {
+     "title": "Status",
+     "type": "string"
+    },
+    "timestamp": {
+     "title": "Timestamp",
+     "type": "number"
+    },
+    "tool_args": {
+     "additionalProperties": true,
+     "title": "Tool Args",
+     "type": "object"
+    },
+    "tool_name": {
+     "title": "Tool Name",
+     "type": "string"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "tool_name",
+    "tool_args",
+    "turn_id",
+    "status",
+    "timestamp"
+   ],
+   "title": "LiveToolLegacy",
+   "type": "object"
+  },
+  "LiveToolStart": {
+   "properties": {
+    "command": {
+     "title": "Command",
+     "type": "string"
+    },
+    "event": {
+     "const": "tool_call_start",
+     "title": "Event",
+     "type": "string"
+    },
+    "query": {
+     "title": "Query",
+     "type": "string"
+    },
+    "timestamp": {
+     "title": "Timestamp",
+     "type": "number"
+    },
+    "tool": {
+     "title": "Tool",
+     "type": "string"
+    },
+    "tool_args": {
+     "additionalProperties": true,
+     "title": "Tool Args",
+     "type": "object"
+    },
+    "tool_name": {
+     "title": "Tool Name",
+     "type": "string"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "tool",
+    "query",
+    "command",
+    "tool_name",
+    "tool_args",
+    "turn_id",
+    "timestamp"
+   ],
+   "title": "LiveToolStart",
+   "type": "object"
+  },
+  "LiveTtft": {
+   "properties": {
+    "event": {
+     "const": "ttft",
+     "title": "Event",
+     "type": "string"
+    },
+    "ttft_ms": {
+     "title": "Ttft Ms",
+     "type": "number"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "ttft_ms",
+    "turn_id"
+   ],
+   "title": "LiveTtft",
+   "type": "object"
+  },
+  "LiveTtsError": {
+   "description": "Un pezzo di voce non riuscito: il turno prosegue (il testo arriva comunque).",
+   "properties": {
+    "chunk_idx": {
+     "title": "Chunk Idx",
+     "type": "integer"
+    },
+    "error": {
+     "title": "Error",
+     "type": "string"
+    },
+    "event": {
+     "const": "tts_error",
+     "title": "Event",
+     "type": "string"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "chunk_idx",
+    "turn_id",
+    "error"
+   ],
+   "title": "LiveTtsError",
+   "type": "object"
+  },
+  "LiveTurnComplete": {
+   "properties": {
+    "event": {
+     "const": "turn_complete",
+     "title": "Event",
+     "type": "string"
+    },
+    "full_text": {
+     "title": "Full Text",
+     "type": "string"
+    },
+    "metrics": {
+     "$ref": "#/$defs/LiveTurnMetricsInfo"
+    },
+    "timestamp": {
+     "title": "Timestamp",
+     "type": "number"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "turn_id",
+    "full_text",
+    "metrics",
+    "timestamp"
+   ],
+   "title": "LiveTurnComplete",
+   "type": "object"
+  },
+  "LiveTurnMetricsInfo": {
+   "properties": {
+    "e2e_latency_ms": {
+     "title": "E2E Latency Ms",
+     "type": "number"
+    },
+    "stt_latency_ms": {
+     "title": "Stt Latency Ms",
+     "type": "number"
+    },
+    "ttfa_ms": {
+     "title": "Ttfa Ms",
+     "type": "number"
+    },
+    "ttft_ms": {
+     "title": "Ttft Ms",
+     "type": "number"
+    },
+    "tts_total_ms": {
+     "title": "Tts Total Ms",
+     "type": "number"
+    }
+   },
+   "required": [
+    "stt_latency_ms",
+    "ttft_ms",
+    "ttfa_ms",
+    "tts_total_ms",
+    "e2e_latency_ms"
+   ],
+   "title": "LiveTurnMetricsInfo",
+   "type": "object"
+  },
+  "LiveUserTranscript": {
+   "properties": {
+    "event": {
+     "const": "user_transcript",
+     "title": "Event",
+     "type": "string"
+    },
+    "stt_latency_ms": {
+     "title": "Stt Latency Ms",
+     "type": "number"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    },
+    "turn_id": {
+     "title": "Turn Id",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "text",
+    "turn_id",
+    "stt_latency_ms"
+   ],
+   "title": "LiveUserTranscript",
+   "type": "object"
+  },
+  "LogLine": {
+   "properties": {
+    "line": {
+     "title": "Line",
+     "type": "string"
+    }
+   },
+   "required": [
+    "line"
+   ],
+   "title": "LogLine",
+   "type": "object"
+  },
+  "Reason": {
+   "properties": {
+    "reason": {
+     "title": "Reason",
+     "type": "string"
+    }
+   },
+   "required": [
+    "reason"
+   ],
+   "title": "Reason",
+   "type": "object"
+  },
+  "Slot": {
+   "properties": {
+    "busy": {
+     "title": "Busy",
+     "type": "boolean"
+    },
+    "device": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Device"
+    },
+    "endpoint": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Endpoint"
+    },
+    "engine": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Engine"
+    },
+    "error": {
+     "title": "Error",
+     "type": "string"
+    },
+    "extra": {
+     "additionalProperties": true,
+     "title": "Extra",
+     "type": "object"
+    },
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "job": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Job"
+    },
+    "label": {
+     "title": "Label",
+     "type": "string"
+    },
+    "model": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Model"
+    },
+    "model_ref": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Model Ref"
+    },
+    "progress": {
+     "title": "Progress",
+     "type": "number"
+    },
+    "status": {
+     "enum": [
+      "stopped",
+      "starting",
+      "running",
+      "error"
+     ],
+     "title": "Status",
+     "type": "string"
+    },
+    "step": {
+     "title": "Step",
+     "type": "string"
+    },
+    "task": {
+     "enum": [
+      "text-generation",
+      "speech-to-text",
+      "text-to-speech"
+     ],
+     "title": "Task",
+     "type": "string"
+    },
+    "tok_per_sec": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Tok Per Sec"
+    }
+   },
+   "required": [
+    "id",
+    "label",
+    "task",
+    "status",
+    "model",
+    "model_ref",
+    "engine",
+    "device",
+    "progress",
+    "step",
+    "error",
+    "tok_per_sec",
+    "endpoint",
+    "busy",
+    "job",
+    "extra"
+   ],
+   "title": "Slot",
+   "type": "object"
+  },
+  "StateData": {
+   "properties": {
+    "devices": {
+     "items": {
+      "$ref": "#/$defs/Device"
+     },
+     "title": "Devices",
+     "type": "array"
+    },
+    "jobs": {
+     "items": {
+      "$ref": "#/$defs/JobInfo"
+     },
+     "title": "Jobs",
+     "type": "array"
+    },
+    "slots": {
+     "items": {
+      "$ref": "#/$defs/Slot"
+     },
+     "title": "Slots",
+     "type": "array"
+    }
+   },
+   "required": [
+    "devices",
+    "slots",
+    "jobs"
+   ],
+   "title": "StateData",
+   "type": "object"
+  },
+  "StateDeviceUpdated": {
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/Device"
+    },
+    "seq": {
+     "title": "Seq",
+     "type": "integer"
+    },
+    "ts": {
+     "title": "Ts",
+     "type": "number"
+    },
+    "type": {
+     "const": "device.updated",
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "ts",
+    "type",
+    "data"
+   ],
+   "title": "StateDeviceUpdated",
+   "type": "object"
+  },
+  "StateJobChanged": {
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/JobInfo"
+    },
+    "seq": {
+     "title": "Seq",
+     "type": "integer"
+    },
+    "ts": {
+     "title": "Ts",
+     "type": "number"
+    },
+    "type": {
+     "const": "job.changed",
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "ts",
+    "type",
+    "data"
+   ],
+   "title": "StateJobChanged",
+   "type": "object"
+  },
+  "StateJobRemoved": {
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/JobRef"
+    },
+    "seq": {
+     "title": "Seq",
+     "type": "integer"
+    },
+    "ts": {
+     "title": "Ts",
+     "type": "number"
+    },
+    "type": {
+     "const": "job.removed",
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "ts",
+    "type",
+    "data"
+   ],
+   "title": "StateJobRemoved",
+   "type": "object"
+  },
+  "StateLog": {
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/LogLine"
+    },
+    "seq": {
+     "title": "Seq",
+     "type": "integer"
+    },
+    "ts": {
+     "title": "Ts",
+     "type": "number"
+    },
+    "type": {
+     "const": "log",
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "ts",
+    "type",
+    "data"
+   ],
+   "title": "StateLog",
+   "type": "object"
+  },
+  "StateResync": {
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/Reason"
+    },
+    "seq": {
+     "title": "Seq",
+     "type": "integer"
+    },
+    "ts": {
+     "title": "Ts",
+     "type": "number"
+    },
+    "type": {
+     "const": "resync",
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "ts",
+    "type",
+    "data"
+   ],
+   "title": "StateResync",
+   "type": "object"
+  },
+  "StateServerMessage": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/StateSnapshot"
+    },
+    {
+     "$ref": "#/$defs/StateDeviceUpdated"
+    },
+    {
+     "$ref": "#/$defs/StateSlotChanged"
+    },
+    {
+     "$ref": "#/$defs/StateJobChanged"
+    },
+    {
+     "$ref": "#/$defs/StateJobRemoved"
+    },
+    {
+     "$ref": "#/$defs/StateLog"
+    },
+    {
+     "$ref": "#/$defs/StateResync"
+    }
+   ],
+   "title": "StateServerMessage"
+  },
+  "StateSlotChanged": {
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/Slot"
+    },
+    "seq": {
+     "title": "Seq",
+     "type": "integer"
+    },
+    "ts": {
+     "title": "Ts",
+     "type": "number"
+    },
+    "type": {
+     "const": "slot.changed",
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "ts",
+    "type",
+    "data"
+   ],
+   "title": "StateSlotChanged",
+   "type": "object"
+  },
+  "StateSnapshot": {
+   "properties": {
+    "data": {
+     "$ref": "#/$defs/StateData"
+    },
+    "protocol": {
+     "title": "Protocol",
+     "type": "integer"
+    },
+    "seq": {
+     "title": "Seq",
+     "type": "integer"
+    },
+    "ts": {
+     "title": "Ts",
+     "type": "number"
+    },
+    "type": {
+     "const": "snapshot",
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "seq",
+    "ts",
+    "type",
+    "protocol",
+    "data"
+   ],
+   "title": "StateSnapshot",
+   "type": "object"
+  },
+  "SttClientMessage": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/SttHello"
+    },
+    {
+     "$ref": "#/$defs/SttSetLanguage"
+    },
+    {
+     "$ref": "#/$defs/SttControl"
+    }
+   ],
+   "title": "SttClientMessage"
+  },
+  "SttControl": {
+   "properties": {
+    "action": {
+     "enum": [
+      "flush",
+      "stop",
+      "final",
+      "clear",
+      "ping"
+     ],
+     "title": "Action",
+     "type": "string"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "title": "SttControl",
+   "type": "object"
+  },
+  "SttHello": {
+   "properties": {
+    "action": {
+     "const": "hello",
+     "title": "Action",
+     "type": "string"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "title": "SttHello",
+   "type": "object"
+  },
+  "SttPong": {
+   "properties": {
+    "type": {
+     "const": "pong",
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "title": "SttPong",
+   "type": "object"
+  },
+  "SttReady": {
+   "properties": {
+    "format": {
+     "const": "pcm16",
+     "title": "Format",
+     "type": "string"
+    },
+    "protocol": {
+     "title": "Protocol",
+     "type": "integer"
+    },
+    "sample_rate": {
+     "title": "Sample Rate",
+     "type": "integer"
+    },
+    "type": {
+     "const": "ready",
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "protocol",
+    "sample_rate",
+    "format"
+   ],
+   "title": "SttReady",
+   "type": "object"
+  },
+  "SttServerMessage": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/SttReady"
+    },
+    {
+     "$ref": "#/$defs/SttTranscript"
+    },
+    {
+     "$ref": "#/$defs/SttPong"
+    }
+   ],
+   "title": "SttServerMessage"
+  },
+  "SttSetLanguage": {
+   "properties": {
+    "action": {
+     "const": "set_language",
+     "title": "Action",
+     "type": "string"
+    },
+    "language": {
+     "title": "Language",
+     "type": "string"
+    }
+   },
+   "required": [
+    "action",
+    "language"
+   ],
+   "title": "SttSetLanguage",
+   "type": "object"
+  },
+  "SttTranscript": {
+   "properties": {
+    "is_final": {
+     "title": "Is Final",
+     "type": "boolean"
+    },
+    "language": {
+     "title": "Language",
+     "type": "string"
+    },
+    "latency_ms": {
+     "title": "Latency Ms",
+     "type": "number"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "partial",
+      "final"
+     ],
+     "title": "Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "text",
+    "language",
+    "latency_ms",
+    "is_final"
+   ],
+   "title": "SttTranscript",
+   "type": "object"
+  },
+  "TtsChunkMeta": {
+   "description": "Precede sempre il frame binario PCM dello stesso pezzo.",
+   "properties": {
+    "duration_ms": {
+     "title": "Duration Ms",
+     "type": "number"
+    },
+    "event": {
+     "const": "chunk_meta",
+     "title": "Event",
+     "type": "string"
+    },
+    "latency_ms": {
+     "title": "Latency Ms",
+     "type": "number"
+    },
+    "num_samples": {
+     "title": "Num Samples",
+     "type": "integer"
+    },
+    "sample_rate": {
+     "title": "Sample Rate",
+     "type": "integer"
+    },
+    "seq": {
+     "title": "Seq",
+     "type": "integer"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    },
+    "ttfa_ms": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Ttfa Ms"
+    },
+    "word_timestamps": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "title": "Word Timestamps",
+     "type": "array"
+    }
+   },
+   "required": [
+    "event",
+    "seq",
+    "num_samples",
+    "sample_rate",
+    "duration_ms",
+    "latency_ms",
+    "ttfa_ms",
+    "text",
+    "word_timestamps"
+   ],
+   "title": "TtsChunkMeta",
+   "type": "object"
+  },
+  "TtsClientMessage": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TtsStart"
+    },
+    {
+     "$ref": "#/$defs/TtsText"
+    },
+    {
+     "$ref": "#/$defs/TtsInterrupt"
+    },
+    {
+     "$ref": "#/$defs/TtsControl"
+    }
+   ],
+   "title": "TtsClientMessage"
+  },
+  "TtsCompleted": {
+   "properties": {
+    "event": {
+     "const": "completed",
+     "title": "Event",
+     "type": "string"
+    },
+    "latency_ttfa_ms": {
+     "title": "Latency Ttfa Ms",
+     "type": "number"
+    },
+    "num_chunks": {
+     "title": "Num Chunks",
+     "type": "integer"
+    },
+    "rtf": {
+     "title": "Rtf",
+     "type": "number"
+    },
+    "total_duration_sec": {
+     "title": "Total Duration Sec",
+     "type": "number"
+    },
+    "total_samples": {
+     "title": "Total Samples",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "event",
+    "total_samples",
+    "total_duration_sec",
+    "latency_ttfa_ms",
+    "rtf",
+    "num_chunks"
+   ],
+   "title": "TtsCompleted",
+   "type": "object"
+  },
+  "TtsControl": {
+   "properties": {
+    "action": {
+     "enum": [
+      "flush",
+      "ping"
+     ],
+     "title": "Action",
+     "type": "string"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "title": "TtsControl",
+   "type": "object"
+  },
+  "TtsError": {
+   "properties": {
+    "event": {
+     "const": "error",
+     "title": "Event",
+     "type": "string"
+    },
+    "message": {
+     "title": "Message",
+     "type": "string"
+    }
+   },
+   "required": [
+    "event",
+    "message"
+   ],
+   "title": "TtsError",
+   "type": "object"
+  },
+  "TtsInterrupt": {
+   "properties": {
+    "action": {
+     "const": "interrupt",
+     "title": "Action",
+     "type": "string"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reason"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "title": "TtsInterrupt",
+   "type": "object"
+  },
+  "TtsInterrupted": {
+   "properties": {
+    "event": {
+     "const": "interrupted",
+     "title": "Event",
+     "type": "string"
+    },
+    "flushed_chunks": {
+     "title": "Flushed Chunks",
+     "type": "integer"
+    },
+    "reason": {
+     "title": "Reason",
+     "type": "string"
+    }
+   },
+   "required": [
+    "event",
+    "flushed_chunks",
+    "reason"
+   ],
+   "title": "TtsInterrupted",
+   "type": "object"
+  },
+  "TtsPong": {
+   "properties": {
+    "event": {
+     "const": "pong",
+     "title": "Event",
+     "type": "string"
+    }
+   },
+   "required": [
+    "event"
+   ],
+   "title": "TtsPong",
+   "type": "object"
+  },
+  "TtsReady": {
+   "properties": {
+    "channels": {
+     "title": "Channels",
+     "type": "integer"
+    },
+    "event": {
+     "const": "ready",
+     "title": "Event",
+     "type": "string"
+    },
+    "format": {
+     "title": "Format",
+     "type": "string"
+    },
+    "frame_duration_ms": {
+     "title": "Frame Duration Ms",
+     "type": "number"
+    },
+    "prebuffer_chunks": {
+     "title": "Prebuffer Chunks",
+     "type": "integer"
+    },
+    "protocol": {
+     "title": "Protocol",
+     "type": "integer"
+    },
+    "sample_rate": {
+     "title": "Sample Rate",
+     "type": "integer"
+    },
+    "session_id": {
+     "title": "Session Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "event",
+    "protocol",
+    "session_id",
+    "sample_rate",
+    "channels",
+    "format",
+    "frame_duration_ms",
+    "prebuffer_chunks"
+   ],
+   "title": "TtsReady",
+   "type": "object"
+  },
+  "TtsServerMessage": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TtsReady"
+    },
+    {
+     "$ref": "#/$defs/TtsChunkMeta"
+    },
+    {
+     "$ref": "#/$defs/TtsCompleted"
+    },
+    {
+     "$ref": "#/$defs/TtsInterrupted"
+    },
+    {
+     "$ref": "#/$defs/TtsError"
+    },
+    {
+     "$ref": "#/$defs/TtsPong"
+    }
+   ],
+   "title": "TtsServerMessage"
+  },
+  "TtsStart": {
+   "properties": {
+    "action": {
+     "const": "start",
+     "title": "Action",
+     "type": "string"
+    },
+    "chunk_strategy": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Chunk Strategy"
+    },
+    "device": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Device"
+    },
+    "format": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Format"
+    },
+    "model": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Model"
+    },
+    "pitch": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Pitch"
+    },
+    "prebuffer_chunks": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Prebuffer Chunks"
+    },
+    "reference_audio": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reference Audio"
+    },
+    "reference_text": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reference Text"
+    },
+    "sample_rate": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Sample Rate"
+    },
+    "speed": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Speed"
+    },
+    "temperature": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Temperature"
+    },
+    "voice": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Voice"
+    },
+    "words_per_chunk": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Words Per Chunk"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "title": "TtsStart",
+   "type": "object"
+  },
+  "TtsText": {
+   "properties": {
+    "action": {
+     "const": "text_chunk",
+     "title": "Action",
+     "type": "string"
+    },
+    "is_final": {
+     "default": false,
+     "title": "Is Final",
+     "type": "boolean"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    }
+   },
+   "required": [
+    "action",
+    "text"
+   ],
+   "title": "TtsText",
+   "type": "object"
+  }
+ },
+ "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
