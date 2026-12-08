@@ -23,6 +23,108 @@
     "title": "ApiError",
     "type": "object"
    },
+   "BenchmarkContext": {
+    "properties": {
+     "ctx": {
+      "title": "Ctx",
+      "type": "integer"
+     },
+     "decode_tps": {
+      "title": "Decode Tps",
+      "type": "number"
+     },
+     "needles": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Needles"
+     },
+     "prefill_tps": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Prefill Tps"
+     }
+    },
+    "required": [
+     "ctx",
+     "prefill_tps",
+     "decode_tps",
+     "needles"
+    ],
+    "title": "BenchmarkContext",
+    "type": "object"
+   },
+   "BenchmarkResult": {
+    "properties": {
+     "code": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Code"
+     },
+     "contexts": {
+      "items": {
+       "$ref": "#/components/schemas/BenchmarkContext"
+      },
+      "title": "Contexts",
+      "type": "array"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "model": {
+      "title": "Model",
+      "type": "string"
+     },
+     "started": {
+      "title": "Started",
+      "type": "string"
+     },
+     "tag": {
+      "title": "Tag",
+      "type": "string"
+     },
+     "tools": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tools"
+     }
+    },
+    "required": [
+     "id",
+     "model",
+     "tag",
+     "started",
+     "contexts",
+     "tools",
+     "code"
+    ],
+    "title": "BenchmarkResult",
+    "type": "object"
+   },
    "CatalogEntry": {
     "properties": {
      "arch": {
@@ -3515,6 +3617,31 @@
      }
     },
     "summary": "Delegate Get"
+   }
+  },
+  "/api/v1/benchmarks": {
+   "get": {
+    "operationId": "v1_benchmarks_api_v1_benchmarks_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/BenchmarkResult"
+         },
+         "title": "Response 200 V1 Benchmarks Api V1 Benchmarks Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "OK"
+     }
+    },
+    "summary": "V1 Benchmarks",
+    "tags": [
+     "v1"
+    ]
    }
   },
   "/api/v1/catalog": {

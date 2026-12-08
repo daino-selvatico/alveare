@@ -56,6 +56,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/benchmarks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** V1 Benchmarks */
+        get: operations["v1_benchmarks_api_v1_benchmarks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/catalog": {
         parameters: {
             query?: never;
@@ -435,6 +452,34 @@ export interface components {
              * @default []
              */
             reasons: string[];
+        };
+        /** BenchmarkContext */
+        BenchmarkContext: {
+            /** Ctx */
+            ctx: number;
+            /** Decode Tps */
+            decode_tps: number;
+            /** Needles */
+            needles: string | null;
+            /** Prefill Tps */
+            prefill_tps: number | null;
+        };
+        /** BenchmarkResult */
+        BenchmarkResult: {
+            /** Code */
+            code: string | null;
+            /** Contexts */
+            contexts: components["schemas"]["BenchmarkContext"][];
+            /** Id */
+            id: string;
+            /** Model */
+            model: string;
+            /** Started */
+            started: string;
+            /** Tag */
+            tag: string;
+            /** Tools */
+            tools: string | null;
         };
         /** CatalogEntry */
         CatalogEntry: {
@@ -1893,6 +1938,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    v1_benchmarks_api_v1_benchmarks_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BenchmarkResult"][];
                 };
             };
         };

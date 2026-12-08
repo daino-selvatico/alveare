@@ -1,7 +1,7 @@
 // Navigazione con l'hash dell'URL: funziona anche servendo file statici, dentro la WebView e da link salvati.
 import { useSyncExternalStore } from 'react'
 
-export const ROUTES = ['hive', 'chat', 'live', 'audio', 'models', 'logs', 'benchmarks', 'settings'] as const
+export const ROUTES = ['hive', 'chat', 'live', 'audio', 'models', 'worker', 'logs', 'benchmarks', 'settings'] as const
 export type Route = (typeof ROUTES)[number]
 const ALIASES: Record<string, Route> = { control: 'hive' }  // link della UI precedente
 

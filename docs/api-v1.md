@@ -129,6 +129,8 @@ Snapshot iniziale e poi eventi: vedi `docs/protocols/state.md`.
 
 ## Altro
 - `GET /api/v1/catalog`: modelli installabili, con `engine`, `task`, `device_kinds` e `installed`.
+- `GET /api/v1/benchmarks`: risultati dei benchmark dell'operaio, letti dalla cartella `benchmarks.dir` di
+  `.alveare_config.json` (vuoto se non configurata).
 - `GET /api/v1/engines`: la tabella degli engine.
 - `GET /api/version`: versione e `api_v1: true`.
 

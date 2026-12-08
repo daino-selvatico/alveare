@@ -160,3 +160,18 @@ def test_every_sent_message_is_in_the_contract(path, union):
     assert len(sent) >= 5
     unknown = [(path, line, sorted(keys)) for line, keys in sent if not any(_matches(keys, m) for m in models)]
     assert unknown == []
+
+
+def test_benchmarks(tmp_path):
+    from runtime.py.benchmarks import list_results
+    ok = {"model": "m", "tag": "base", "started": "2026-12-02", "tools": {"score": "12/12"},
+          "longctx": [{"ctx": 16384, "prefill_tps": 467.4, "decode_tps": 31.8, "needles": "4/4"}, {"ctx": 1, "error": "x"}]}
+    (tmp_path / "a.json").write_text(json.dumps(ok))
+    (tmp_path / "b.json").write_text(json.dumps({**ok, "started": "2026-12-03", "longctx": None}))
+    (tmp_path / "rotto.json").write_text("{")
+    (tmp_path / "altro.json").write_text("[1]")
+    rows = list_results(str(tmp_path))
+    assert [r["id"] for r in rows] == ["b", "a"] and len(rows[1]["contexts"]) == 1
+    for r in rows:
+        check(c.BenchmarkResult, r)
+    assert list_results(None) == [] and list_results(str(tmp_path / "manca")) == []

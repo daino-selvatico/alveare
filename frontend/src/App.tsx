@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
-import { BarChart2, Boxes, Hexagon, Menu, MessageSquare, Radio, Settings as Cog, Terminal, Volume2 } from 'lucide-react'
+import { BarChart2, Boxes, HardHat, Hexagon, Menu, MessageSquare, Radio, Settings as Cog, Terminal, Volume2 } from 'lucide-react'
 import { apiBase } from './api/client'
 import ErrorBoundaryJsx from './components/ErrorBoundary.jsx'
 import KeyboardShortcutsJsx from './components/KeyboardShortcutsModal.jsx'
@@ -16,12 +16,13 @@ import Hive from './views/Hive'
 type Loose = ComponentType<any>
 const legacy = (load: () => Promise<{ default: unknown }>) => lazy(load as () => Promise<{ default: Loose }>)
 const Models = lazy(() => import('./views/Models'))
+const Benchmarks = lazy(() => import('./views/Benchmarks'))
+const Logs = lazy(() => import('./views/Logs'))
+const Worker = lazy(() => import('./views/Worker'))
 const Settings = lazy(() => import('./views/Settings'))
 const Chat = legacy(() => import('./components/ChatPlayground.jsx'))
 const Audio = legacy(() => import('./components/AudioPlayground.jsx'))
 const Live = legacy(() => import('./components/LiveStudio.jsx'))
-const Logs = legacy(() => import('./components/LogsViewer.jsx'))
-const Benchmarks = legacy(() => import('./components/BenchmarksView.jsx'))
 const ErrorBoundary = ErrorBoundaryJsx as unknown as Loose
 const Shortcuts = KeyboardShortcutsJsx as unknown as Loose
 
@@ -31,11 +32,12 @@ const NAV: { route: Route; Icon: typeof Cog; main: boolean }[] = [
   { route: 'live', Icon: Radio, main: true },
   { route: 'audio', Icon: Volume2, main: true },
   { route: 'models', Icon: Boxes, main: false },
+  { route: 'worker', Icon: HardHat, main: false },
   { route: 'benchmarks', Icon: BarChart2, main: false },
   { route: 'logs', Icon: Terminal, main: false },
   { route: 'settings', Icon: Cog, main: false },
 ]
-const NEEDS_LEGACY: Route[] = ['chat', 'live', 'audio', 'benchmarks']
+const NEEDS_LEGACY: Route[] = ['chat', 'live', 'audio']
 
 function Jobs({ route }: { route: Route }) {
   const { t } = useT()
@@ -103,8 +105,9 @@ export default function App() {
               {route === 'settings' && <Settings />}
               {route === 'live' && <div className="fill"><Live {...common} /></div>}
               {route === 'audio' && <div className="fill"><Audio {...common} activeModel={slots?.stt?.model || ''} isServerRunning={slots?.stt?.status === 'running' || slots?.tts?.status === 'running'} /></div>}
-              {route === 'logs' && <Logs apiBase={apiBase} isActive />}
-              {route === 'benchmarks' && <Benchmarks {...common} isActive onRefresh={old.refresh} />}
+              {route === 'logs' && <Logs />}
+              {route === 'worker' && <Worker />}
+              {route === 'benchmarks' && <Benchmarks />}
             </Suspense>
           </ErrorBoundary>
           {chatOpened && (
