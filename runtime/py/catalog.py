@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -95,7 +96,8 @@ def _arch_for(alias: str, cfg: Dict) -> str:
 
 class Catalog:
     def __init__(self, root: Path, gguf_dirs: Iterable[Path] = (), supported: Optional[List[Dict]] = None,
-                 size_ttl_s: float = 300.0, llama_binaries: Optional[Dict[str, str]] = None):
+                 size_ttl_s: float = 300.0, llama_binaries: Optional[Dict[str, str]] = None,
+                 models_ttl_s: float = 0.0):
         self.root = Path(root)
         self.gguf_dirs = [Path(p).expanduser() for p in gguf_dirs]
         self.supported = supported or []
@@ -103,8 +105,15 @@ class Catalog:
         self.llama_binaries = {k: Path(v).expanduser() for k, v in (llama_binaries or {}).items()}
         self.size_ttl_s = size_ttl_s
         self._sizes: Dict[str, tuple] = {}  # path -> (t, mtime, mb)
+        # Con i pesi su un disco di rete una scansione può durare secondi, e /ws/state la chiederebbe ogni secondo:
+        # entro `models_ttl_s` si riusa l'elenco, poi lo si rilegge in sottofondo continuando a servire il vecchio.
+        self.models_ttl_s = models_ttl_s
+        self._models: Optional[tuple] = None  # (t, generazione, elenco)
+        self._generation = 0
+        self._scan_lock = threading.Lock()
+        self._refreshing = False
 
-    def _dir_size_mb(self, d: Path) -> float:
+    def dir_size_mb(self, d: Path) -> float:
         key, now = str(d), time.monotonic()
         mtime = d.stat().st_mtime
         hit = self._sizes.get(key)
@@ -121,9 +130,38 @@ class Catalog:
             return 0.0
         hub = Path(os.environ.get("HF_HUB_CACHE") or Path(os.environ.get("HF_HOME", Path.home() / ".cache/huggingface")) / "hub")
         d = hub / ("models--" + hf_id.replace("/", "--")) / "blobs"
-        return self._dir_size_mb(d) if d.is_dir() else 0.0
+        return self.dir_size_mb(d) if d.is_dir() else 0.0
+
+    def invalidate(self) -> None:
+        """Dopo un'installazione o un'eliminazione: la prossima lettura rifà la scansione."""
+        self._generation += 1
 
     def models(self) -> List[Model]:
+        hit = self._models
+        if self.models_ttl_s <= 0:
+            return self._scan()
+        if hit is None or hit[1] != self._generation:
+            with self._scan_lock:  # una scansione sola anche con più richieste insieme
+                hit = self._models
+                if hit is None or hit[1] != self._generation:
+                    gen = self._generation
+                    hit = self._models = (time.monotonic(), gen, self._scan())
+        elif time.monotonic() - hit[0] >= self.models_ttl_s and not self._refreshing:
+            self._refreshing = True
+            threading.Thread(target=self._refresh, name="catalog-scan", daemon=True).start()
+        return list(hit[2])
+
+    def _refresh(self) -> None:
+        try:
+            with self._scan_lock:
+                gen = self._generation
+                self._models = (time.monotonic(), gen, self._scan())
+        except OSError:
+            pass  # disco di rete assente: resta l'elenco precedente, si riprova al prossimo giro
+        finally:
+            self._refreshing = False
+
+    def _scan(self) -> List[Model]:
         out: List[Model] = []
         seen = set()
         for d in sorted(self.root.glob("quantized_weights_*")):
@@ -146,7 +184,7 @@ class Catalog:
             engine = ARCH_ENGINE.get(arch)
             if engine is None:
                 continue
-            size = self._dir_size_mb(real)
+            size = self.dir_size_mb(real)
             if size < 1:
                 size = self._hf_cache_size_mb(cfg.get("hf_model_id"))
             extra = {}

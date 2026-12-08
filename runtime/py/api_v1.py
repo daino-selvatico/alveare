@@ -69,7 +69,7 @@ def create_v1_router(probe_getter: Callable[[], DeviceProbe], catalog_getter: Ca
         if m is None:
             raise HTTPException(404, f"modello '{model_id}' non installato")
         devs = await devices_list()
-        return {"model": m.id, "engine": m.engine, "placements": [p.as_dict() for p in cat.placements(m, devs)]}
+        return {"model": m.id, "engine": m.engine, "placements": [p.as_dict() for p in await run_in_threadpool(cat.placements, m, devs)]}
 
     @r.get("/catalog", responses=c.doc(List[c.CatalogEntry]))
     async def catalog():

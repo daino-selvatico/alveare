@@ -318,3 +318,39 @@ def test_v1_endpoints(tmp_path, monkeypatch):
     assert c.get("/api/v1/models/nope").status_code == 404
     assert c.get("/api/v1/catalog").status_code == 200 and "alveare" in c.get("/api/v1/engines").json()
     assert c.get("/api/version").json()["api_v1"] is True
+
+
+def test_models_are_cached_and_refreshed_in_background(tmp_path, monkeypatch):
+    """Con i pesi sul NAS la scansione è lenta: entro il TTL non si ripete, poi si rifà senza far aspettare."""
+    import threading
+    cat = make_repo(tmp_path)
+    cat.models_ttl_s = 60
+    real, calls, go = cat._scan, [], threading.Event()
+
+    def scan():
+        calls.append(1)
+        if len(calls) == 3:
+            assert go.wait(5)
+        return real()
+    monkeypatch.setattr(cat, "_scan", scan)
+    first = cat.models()
+    assert cat.models() == first and len(calls) == 1
+    cat.invalidate()  # dopo un'installazione: subito aggiornato
+    cat.models()
+    assert len(calls) == 2
+    cat._models = (cat._models[0] - 3600, *cat._models[1:])  # elenco scaduto
+    assert cat.models() == first  # risponde col vecchio mentre la scansione (bloccata) gira altrove
+    go.set()
+    for t in threading.enumerate():
+        if t.name == "catalog-scan":
+            t.join(5)
+    assert len(calls) == 3 and not cat._refreshing
+
+
+@pytest.mark.parametrize("module,name", [("routes_models", "get_models"), ("routes_models", "get_kernels_status"),
+                                         ("routes_legacy", "openai_get_models")])
+def test_disk_scanning_routes_do_not_block_the_loop(module, name):
+    import asyncio
+    import importlib
+    fn = getattr(importlib.import_module(f"runtime.py.server.{module}"), name)
+    assert not asyncio.iscoroutinefunction(fn)

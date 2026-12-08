@@ -62,15 +62,10 @@ def discover_models() -> List[Dict[str, Any]]:
                 arch = "qwen"
 
         # Calculate approximate size
-        size_bytes = 0
         try:
-            for p in real_p.rglob("*"):
-                if p.is_file() and not p.is_symlink():
-                    size_bytes += p.stat().st_size
+            size_mb = get_catalog().dir_size_mb(real_p)  # in cache: sul NAS sono migliaia di file
         except Exception:
-            pass
-
-        size_mb = round(size_bytes / (1024 * 1024), 1)
+            size_mb = 0.0
 
         if "whisper" in alias or arch == "whisper" or task == "speech-to-text":
             task = "speech-to-text"
