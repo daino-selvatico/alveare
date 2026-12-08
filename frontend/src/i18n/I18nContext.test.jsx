@@ -9,8 +9,8 @@ const TestComponent = () => {
   return (
     <div>
       <span data-testid="current-language">{language}</span>
-      <span data-testid="translated-light">{t('nav.themeLight')}</span>
-      <span data-testid="translated-param">{t('nav.serverActive', { model: 'Llama-3' })}</span>
+      <span data-testid="translated-light">{t('settings.themes.light')}</span>
+      <span data-testid="translated-param">{t('settings.revoked', { name: 'Llama-3' })}</span>
       <span data-testid="translated-fallback">{t('nonExistentKey')}</span>
       <button data-testid="btn-en" onClick={() => setLanguage('en')}>
         EN
@@ -98,13 +98,13 @@ describe('I18nContext & useTranslation', () => {
       </I18nProvider>
     );
 
-    expect(screen.getByTestId('translated-param').textContent).toBe('Server Active (Llama-3)');
+    expect(screen.getByTestId('translated-param').textContent).toBe('Llama-3 unpaired');
 
     act(() => {
       screen.getByTestId('btn-it').click();
     });
 
-    expect(screen.getByTestId('translated-param').textContent).toBe('Server Attivo (Llama-3)');
+    expect(screen.getByTestId('translated-param').textContent).toBe('Llama-3 scollegato');
   });
 
   it('falls back to raw key if key is missing', () => {
