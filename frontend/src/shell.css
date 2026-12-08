@@ -204,7 +204,8 @@ details ul { display: grid; gap: 0.3rem; padding-bottom: 0.4rem; }
   .page h1 { font-size: 1.75rem; }
 }
 @media (max-width: 560px) {
-  .device { grid-template-columns: 1fr; }
+  .device { grid-template-columns: minmax(0, 1fr); }
+  .live-switch button { font-size: 0.9rem; padding: 0 0.25rem; }
   .device-face { min-height: 0; padding: 0.6rem 1rem; flex-direction: row; justify-content: space-between; align-items: baseline; gap: 1rem; }
   .device-face p { text-align: right; }
   .device-face h3 { font-size: 1.1rem; white-space: nowrap; }
