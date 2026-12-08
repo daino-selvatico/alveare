@@ -477,8 +477,8 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
 
         // Gradient color for bars (cyan to purple)
         const gradient = ctx.createLinearGradient(0, canvas.height - barHeight, 0, canvas.height);
-        gradient.addColorStop(0, '#06b6d4');
-        gradient.addColorStop(1, '#8b5cf6');
+        gradient.addColorStop(0, '#4d9bd6');
+        gradient.addColorStop(1, '#2f74ad');
 
         ctx.fillStyle = gradient;
         ctx.fillRect(x, canvas.height - barHeight, barWidth, barHeight);
@@ -1092,13 +1092,13 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
   };
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: 'calc(100vh - 64px)', overflow: 'hidden', background: 'var(--bg-primary)', position: 'relative' }}>
+    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', background: 'var(--bg-primary)', position: 'relative' }}>
       
       {/* Header Banner */}
       <div style={{
         padding: '1rem clamp(0.75rem, 2vw, 1.5rem)',
         borderBottom: '1px solid var(--border-color)',
-        background: 'linear-gradient(90deg, rgba(6, 182, 212, 0.12) 0%, rgba(139, 92, 246, 0.08) 100%)',
+        background: 'linear-gradient(90deg, rgba(47, 116, 173, 0.12) 0%, rgba(47, 116, 173, 0.08) 100%)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -1110,11 +1110,11 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
             width: '44px',
             height: '44px',
             borderRadius: '12px',
-            background: 'linear-gradient(135deg, #06b6d4 0%, #8b5cf6 100%)',
+            background: 'linear-gradient(135deg, #4d9bd6 0%, #2f74ad 100%)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            boxShadow: '0 4px 15px rgba(6, 182, 212, 0.3)'
+            boxShadow: '0 4px 15px rgba(47, 116, 173, 0.3)'
           }}>
             <Radio size={24} color="white" />
           </div>
@@ -1353,7 +1353,7 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
                     ? 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)'
                     : isFinalizing
                     ? 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)'
-                    : 'linear-gradient(135deg, #06b6d4 0%, #8b5cf6 100%)',
+                    : 'linear-gradient(135deg, #4d9bd6 0%, #2f74ad 100%)',
                   color: 'white',
                   cursor: (isServerRunning && !isFinalizing) ? 'pointer' : 'not-allowed',
                   display: 'flex',
@@ -1363,7 +1363,7 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
                     ? '0 0 35px rgba(239, 68, 68, 0.6)'
                     : isFinalizing
                     ? '0 0 30px rgba(245, 158, 11, 0.5)'
-                    : '0 0 30px rgba(6, 182, 212, 0.4)',
+                    : '0 0 30px rgba(47, 116, 173, 0.4)',
                   transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)'
                 }}
                 className={isStreaming || isFinalizing ? 'pulse-icon' : ''}
@@ -1451,7 +1451,7 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
                 width: '64px',
                 height: '64px',
                 borderRadius: '50%',
-                background: 'rgba(6, 182, 212, 0.12)',
+                background: 'rgba(47, 116, 173, 0.12)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -1614,8 +1614,8 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
                     style={{
                       padding: '0.35rem 0.75rem',
                       borderRadius: '8px',
-                      border: ttsStreamingEnabled ? '1px solid rgba(6, 182, 212, 0.6)' : '1px solid var(--border-color)',
-                      background: ttsStreamingEnabled ? 'linear-gradient(135deg, rgba(6, 182, 212, 0.25) 0%, rgba(139, 92, 246, 0.25) 100%)' : 'transparent',
+                      border: ttsStreamingEnabled ? '1px solid rgba(47, 116, 173, 0.6)' : '1px solid var(--border-color)',
+                      background: ttsStreamingEnabled ? 'linear-gradient(135deg, rgba(47, 116, 173, 0.25) 0%, rgba(47, 116, 173, 0.25) 100%)' : 'transparent',
                       color: ttsStreamingEnabled ? 'var(--accent-cyan)' : 'var(--text-muted)',
                       fontSize: '0.78rem',
                       fontWeight: 700,
@@ -1638,7 +1638,7 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
                       padding: '0.35rem 0.75rem',
                       borderRadius: '8px',
                       border: '1px solid var(--border-color)',
-                      background: ttsVoiceCloningOpen ? 'rgba(6, 182, 212, 0.2)' : 'transparent',
+                      background: ttsVoiceCloningOpen ? 'rgba(47, 116, 173, 0.2)' : 'transparent',
                       color: ttsVoiceCloningOpen ? 'var(--accent-cyan)' : 'var(--text-muted)',
                       fontSize: '0.78rem',
                       fontWeight: 600,
@@ -1677,13 +1677,13 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
               {(ttsStreamingEnabled || ttsIsStreaming || ttsStreamingStatus !== 'idle') && (
                 <div style={{
                   background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.85) 0%, rgba(30, 41, 59, 0.85) 100%)',
-                  border: activeWordIndex !== -1 ? '1px solid rgba(6, 182, 212, 0.6)' : '1px solid var(--border-color)',
+                  border: activeWordIndex !== -1 ? '1px solid rgba(47, 116, 173, 0.6)' : '1px solid var(--border-color)',
                   borderRadius: '14px',
                   padding: '1.1rem 1.25rem',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '0.75rem',
-                  boxShadow: activeWordIndex !== -1 ? '0 0 30px rgba(6, 182, 212, 0.25)' : 'none',
+                  boxShadow: activeWordIndex !== -1 ? '0 0 30px rgba(47, 116, 173, 0.25)' : 'none',
                   transition: 'all 0.3s ease'
                 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
@@ -1735,7 +1735,7 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
                                 key={token.id}
                                 ref={activeWordRef}
                                 style={{
-                                  background: 'linear-gradient(90deg, rgba(6, 182, 212, 0.3) 0%, rgba(139, 92, 246, 0.3) 100%)',
+                                  background: 'linear-gradient(90deg, rgba(47, 116, 173, 0.3) 0%, rgba(47, 116, 173, 0.3) 100%)',
                                   color: '#38bdf8',
                                   fontWeight: 800,
                                   padding: '0.15rem 0.45rem',
@@ -1803,8 +1803,8 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
               {/* Zero-Shot Voice Cloning Collapsible Card */}
               {ttsVoiceCloningOpen && (
                 <div style={{
-                  background: 'rgba(6, 182, 212, 0.05)',
-                  border: '1px solid rgba(6, 182, 212, 0.25)',
+                  background: 'rgba(47, 116, 173, 0.05)',
+                  border: '1px solid rgba(47, 116, 173, 0.25)',
                   borderRadius: '12px',
                   padding: '1rem',
                   display: 'flex',
@@ -1854,7 +1854,7 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
                   </div>
 
                   {isKokoroActive && (
-                    <div style={{ fontSize: '0.78rem', color: '#38bdf8', background: 'rgba(6, 182, 212, 0.12)', padding: '0.5rem 0.75rem', borderRadius: '8px', border: '1px solid rgba(6, 182, 212, 0.3)' }}>
+                    <div style={{ fontSize: '0.78rem', color: '#38bdf8', background: 'rgba(47, 116, 173, 0.12)', padding: '0.5rem 0.75rem', borderRadius: '8px', border: '1px solid rgba(47, 116, 173, 0.3)' }}>
                       ℹ️ <strong>Nota Kokoro-82M:</strong> Questo modello utilizza voci pre-calcolate ad altissima velocità (Sara, Nicola, Heart). Il voice cloning zero-shot da file audio personalizzato (.wav) è disponibile selezionando il motore Audio8 TTS (NPU/CPU).
                     </div>
                   )}
@@ -1881,8 +1881,8 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
               {/* Real-Time Streaming Configuration Card */}
               {ttsStreamingEnabled && (
                 <div style={{
-                  background: 'rgba(6, 182, 212, 0.05)',
-                  border: '1px solid rgba(6, 182, 212, 0.25)',
+                  background: 'rgba(47, 116, 173, 0.05)',
+                  border: '1px solid rgba(47, 116, 173, 0.25)',
                   borderRadius: '12px',
                   padding: '1rem',
                   display: 'flex',
@@ -1973,7 +1973,7 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
                           display: 'flex',
                           alignItems: 'center',
                           gap: '0.5rem',
-                          boxShadow: '0 4px 15px rgba(6, 182, 212, 0.4)'
+                          boxShadow: '0 4px 15px rgba(47, 116, 173, 0.4)'
                         }}
                       >
                         {ttsIsStreaming ? <RotateCw size={16} className="spin-icon" /> : <Radio size={16} />}
@@ -2013,7 +2013,7 @@ export default function AudioPlayground({ apiBase, status, activeModel, isServer
                         display: 'flex',
                         alignItems: 'center',
                         gap: '0.5rem',
-                        boxShadow: '0 4px 15px rgba(6, 182, 212, 0.4)'
+                        boxShadow: '0 4px 15px rgba(47, 116, 173, 0.4)'
                       }}
                     >
                       {isGeneratingTts ? <RotateCw size={16} className="spin-icon" /> : <Volume2 size={16} />}

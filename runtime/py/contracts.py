@@ -133,6 +133,7 @@ class Slot(Contract):
     endpoint: Optional[str]
     busy: bool
     job: Optional[str]
+    engines: List[str]
     extra: Dict[str, Any]
 
 

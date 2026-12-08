@@ -241,7 +241,7 @@ export default function SidebarHistory({
                   height: '42px',
                   borderRadius: '10px',
                   border: isActive ? '1px solid var(--accent-purple)' : '1px solid var(--border-color)',
-                  background: isActive ? 'rgba(139, 92, 246, 0.25)' : 'rgba(255, 255, 255, 0.03)',
+                  background: isActive ? 'rgba(47, 116, 173, 0.25)' : 'rgba(255, 255, 255, 0.03)',
                   color: isActive ? 'white' : 'var(--text-muted)',
                   cursor: 'pointer',
                   display: 'flex',
@@ -301,7 +301,7 @@ export default function SidebarHistory({
               fontSize: '0.72rem',
               padding: '0.1rem 0.45rem',
               borderRadius: '999px',
-              background: 'rgba(139, 92, 246, 0.15)',
+              background: 'rgba(47, 116, 173, 0.15)',
               color: '#c084fc',
               fontWeight: 600
             }}>
@@ -436,10 +436,10 @@ export default function SidebarHistory({
                   padding: '0.65rem 0.75rem',
                   borderRadius: '9px',
                   background: isActive
-                    ? 'linear-gradient(90deg, rgba(139, 92, 246, 0.22) 0%, rgba(6, 182, 212, 0.12) 100%)'
+                    ? 'linear-gradient(90deg, rgba(47, 116, 173, 0.22) 0%, rgba(47, 116, 173, 0.12) 100%)'
                     : 'transparent',
                   border: isActive
-                    ? '1px solid rgba(139, 92, 246, 0.4)'
+                    ? '1px solid rgba(47, 116, 173, 0.4)'
                     : '1px solid transparent',
                   cursor: 'pointer',
                   display: 'flex',

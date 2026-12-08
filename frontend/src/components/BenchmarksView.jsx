@@ -211,7 +211,7 @@ export default function BenchmarksView({
               </span>
             </div>
             <div style={{ width: '100%', background: 'rgba(0,0,0,0.3)', borderRadius: '6px', height: '6px', overflow: 'hidden' }}>
-              <div style={{ width: `${Math.max(Number(npuPercent), isNpuActive ? 15 : 0)}%`, background: 'linear-gradient(90deg, #10b981, #06b6d4)', height: '100%', transition: 'width 0.4s ease' }} />
+              <div style={{ width: `${Math.max(Number(npuPercent), isNpuActive ? 15 : 0)}%`, background: 'linear-gradient(90deg, #10b981, #4d9bd6)', height: '100%', transition: 'width 0.4s ease' }} />
             </div>
             <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: '0.2rem', marginTop: '0.2rem' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -219,7 +219,7 @@ export default function BenchmarksView({
                 <span>{npuActiveContexts > 0 ? `(${npuActiveContexts} ctx)` : ''}</span>
               </div>
               {npuSubmissions > 0 && (
-                <div style={{ color: '#06b6d4' }}>
+                <div style={{ color: '#4d9bd6' }}>
                   {t('benchmarks.npuCommands', { count: npuSubmissions.toLocaleString() })}
                 </div>
               )}
