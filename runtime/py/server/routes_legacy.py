@@ -352,7 +352,7 @@ async def control_restart(req: StartRequest):
     return {"status": "ok", "message": f"Server restarted with model {model} on {req.device or 'npu'}"}
 
 @router.get("/v1/models")
-async def openai_get_models():
+def openai_get_models():
     models_data = []
     for m in discover_models():
         task = m.get("task", "text-generation")

@@ -95,7 +95,8 @@ def get_catalog() -> Catalog:
         # llama-server per tipo di dispositivo: di default quello dell'operaio (build CUDA)
         binaries = cat_cfg.get("llama_binaries") or {"cuda": (cfg.get("worker") or {}).get("binary")
                                                      or WorkerConfig().binary}
-        _catalog = Catalog(ROOT_DIR, gguf_dirs=gguf_dirs, supported=_SM, llama_binaries=binaries)
+        _catalog = Catalog(ROOT_DIR, gguf_dirs=gguf_dirs, supported=_SM, llama_binaries=binaries,
+                           size_ttl_s=6 * 3600, models_ttl_s=30)
     return _catalog
 
 

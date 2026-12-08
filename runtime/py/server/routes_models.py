@@ -17,14 +17,14 @@ from pydantic import BaseModel
 from runtime.py import contracts
 from runtime.py.jobs import Job
 from tools.setup_model import SUPPORTED_MODELS
-from runtime.py.server.context import ROOT_DIR, append_log, get_slot_manager, job_registry, setup_state, state
+from runtime.py.server.context import ROOT_DIR, append_log, get_catalog, get_slot_manager, job_registry, setup_state, state
 from runtime.py.server.engines import discover_models, stop_slot
 
 router = APIRouter()
 
 
 @router.get("/api/models")
-async def get_models():
+def get_models():  # senza async: FastAPI la esegue in un thread e il disco non blocca il server
     return discover_models()
 
 @router.delete("/api/models/{model_id}")
@@ -97,6 +97,7 @@ async def delete_model(model_id: str):
     if not deleted_items:
         raise HTTPException(status_code=404, detail=f"Nessuna cartella trovata per il modello '{model_id}'")
 
+    get_catalog().invalidate()
     append_log(f"Modello '{model_id}' eliminato con successo (elementi rimossi: {', '.join(deleted_items)}).")
     return {"status": "ok", "message": f"Modello '{model_id}' eliminato con successo", "deleted": deleted_items}
 
@@ -204,6 +205,7 @@ def run_setup_task(req: ModelSetupRequest):
         progress_callback("error", setup_state.progress, f"Error: {e}")
     finally:
         setup_state.is_running = False
+        get_catalog().invalidate()
 
 def validate_setup_request(req: ModelSetupRequest) -> None:
     """Controlli comuni a /api/models/setup e POST /api/v1/models (HTTPException se la richiesta non va)."""
@@ -293,7 +295,7 @@ class BuildKernelsRequest(BaseModel):
     max_batch: Optional[int] = 16
 
 @router.get("/api/kernels/status")
-async def get_kernels_status():
+def get_kernels_status():
     result = {}
     models = discover_models()
     gpu_spv_gemv = ROOT_DIR / "kernels" / "gpu" / "gemv_q4_0.spv"
