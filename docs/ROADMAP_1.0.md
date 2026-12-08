@@ -191,8 +191,10 @@ agenti. Ogni fase si chiude con test verdi, documentazione aggiornata e un tag `
   - copertura dei test sul control plane: slot start/stop/validazione, setup, delete, `/ws/stt`, `/ws/tts`, eventi.
 
 ### Fase 2: Contratti (S, in parallelo con la fine della fase 1)
+> **Stato**: fatta. Contratti in `runtime/py/contracts.py`, esportati in `docs/contracts/` (`tools/export_contracts.py`), tipi in `frontend/src/api/schema.gen.ts` (`npm run gen:api`), protocolli vocali in `docs/protocols/voice.md`, CI in `.github/workflows/ci.yml` (test senza hardware elencati in `tests/ci.txt`). Il lato web dei test di contratto è il controllo dei tipi (`npm run typecheck`).
 - OpenAPI esportato in CI, tipi TS generati, JSON Schema per i 3 WebSocket con versione di protocollo, test di
   contratto da entrambi i lati.
+- **Fatto quando**: la CI fallisce se il server invia un messaggio fuori contratto o se i tipi TS non sono aggiornati.
 
 ### Fase 3: Nuova web UI (L)
 - Shell (router, store su `/ws/state`, client API, design system), poi le viste in ordine di rischio: Risorse e

@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Up
 from fastapi.responses import StreamingResponse, FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
+from runtime.py.contracts import STT_PROTOCOL, TTS_PROTOCOL
 from runtime.py.server.context import state
 from runtime.py.server.engines import get_stt_engine
 
@@ -410,6 +411,9 @@ async def handle_stt_stream_connection(websocket: WebSocket):
                         elif action == "clear":
                             utterance_buffer.clear()
                             speech_active = False
+                        elif action == "hello":  # solo su richiesta: i client vecchi non si aspettano messaggi
+                            await websocket.send_json({"type": "ready", "protocol": STT_PROTOCOL,
+                                                       "sample_rate": 16000, "format": "pcm16"})
                         elif action == "ping":
                             await websocket.send_json({"type": "pong"})
                     except Exception as err:
@@ -593,6 +597,7 @@ async def handle_tts_stream_connection(websocket: WebSocket):
 
                         await websocket.send_json({
                             "event": "ready",
+                            "protocol": TTS_PROTOCOL,
                             "session_id": session_id,
                             "sample_rate": sample_rate,
                             "channels": 1,

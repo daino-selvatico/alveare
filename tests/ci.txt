@@ -1,0 +1,16 @@
+# Test che girano senza NPU, GPU né pesi: li esegue la CI (.github/workflows/ci.yml).
+tests/test_auth.py
+tests/test_contracts.py
+tests/test_control_server_live.py
+tests/test_devices_catalog.py
+tests/test_fase0_bugs.py
+tests/test_jobs_events.py
+tests/test_live_backend_qa_regression.py
+tests/test_live_orchestrator_reliability.py
+tests/test_live_orchestrator_tools.py
+tests/test_live_smoke_negative.py
+tests/test_qwen_and_control.py
+tests/test_sandbox_tools.py
+tests/test_slots.py
+tests/test_worker_operaio.py
+tests/test_ws_audio.py
