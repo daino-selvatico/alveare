@@ -34,7 +34,8 @@ Gli id non dipendono dall'ordine `card0`/`card1`, che cambia tra un avvio e l'al
 
 Restituisce `id`, `name`, `task` (`text-generation` | `speech-to-text` | `text-to-speech`), `arch`, `engine`,
 `path`, `size_mb` (dimensione reale, compresa la cache Hugging Face per Whisper/Kokoro/Audio8) e `source`
-(`alveare-weights` | `gguf`).
+(`alveare-weights` | `gguf`). In `extra`, per i modelli da testo a voce: `voices` (`id`, `name`, `language`; la prima è
+quella predefinita) e `cloning` (se sa imitare una registrazione).
 
 Sono inclusi i GGUF per llama.cpp (l'operaio), cercati in `~/models/llm`; le cartelle si cambiano con
 `catalog.gguf_dirs` in `.alveare_config.json`. Più alias che puntano alla stessa cartella di pesi compaiono una
