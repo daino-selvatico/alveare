@@ -326,3 +326,13 @@ button.chip { cursor: pointer; }
 .clips audio { width: 100%; }
 .page input[type="range"] { padding: 0; accent-color: var(--action); border: 0; background: none; }
 .page input[type="file"]:not(.sr) { padding: 0.5rem; }
+
+/* live */
+.live { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.live-switch { flex: 1; max-width: 24rem; margin: 0; }
+.live .chat-head .icon-btn:nth-of-type(1) { margin-left: auto; } .live .chat-head .icon-btn:last-child { margin-left: 0; }
+.live-foot { border-top: 1px solid var(--border-color); padding: 1rem; display: grid; gap: 0.5rem; justify-items: center; }
+.live-controls { display: grid; justify-items: center; gap: 0.6rem; }
+.live-controls .btn { display: inline-flex; align-items: center; gap: 0.5rem; }
+.live-controls p { min-height: 1.5em; }
+.mic-big.speaking { background: var(--paint-cuda); color: var(--ink-on-paint); }
