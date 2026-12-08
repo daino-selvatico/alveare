@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import en from './i18n/en.json'
 import it_ from './i18n/it.json'
 
-const sources = import.meta.glob(['./App.tsx', './{views,state,ui,api}/**/*.{ts,tsx}', '!./**/*.test.*', '!./api/schema.gen.ts'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>
+const sources = import.meta.glob(['./App.tsx', './{views,state,ui,api,chat,audio}/**/*.{ts,tsx}', '!./**/*.test.*', '!./api/schema.gen.ts'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>
 
 const keys = (o: object, p = ''): string[] => Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? keys(v, `${p}${k}.`) : [p + k]))
 

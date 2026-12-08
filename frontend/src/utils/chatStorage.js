@@ -116,7 +116,13 @@ export function saveConversations(conversations) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations));
   } catch (e) {
-    console.error('Failed to save conversations to localStorage:', e);
+    // Out of space: images and audio are by far the largest part, keep the conversations without them.
+    try {
+      const drop = (k, v) => ((k === 'url' && typeof v === 'string' && v.startsWith('data:')) || k === 'pdfData' ? undefined : v);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations, drop));
+    } catch {
+      console.error('Failed to save conversations to localStorage:', e);
+    }
   }
 }
 

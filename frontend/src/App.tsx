@@ -3,6 +3,8 @@ import { BarChart2, Boxes, HardHat, Hexagon, Menu, MessageSquare, Radio, Setting
 import { apiBase } from './api/client'
 import ErrorBoundaryJsx from './components/ErrorBoundary.jsx'
 import KeyboardShortcutsJsx from './components/KeyboardShortcutsModal.jsx'
+import { open as openChat } from './chat/store'
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts.js'
 import { useT } from './i18n'
 import { hive, useHive } from './state/hive'
 import { useLegacyStatus } from './state/legacyStatus'
@@ -16,11 +18,11 @@ import Hive from './views/Hive'
 type Loose = ComponentType<any>
 const legacy = (load: () => Promise<{ default: unknown }>) => lazy(load as () => Promise<{ default: Loose }>)
 const Models = lazy(() => import('./views/Models'))
+const Chat = lazy(() => import('./views/Chat'))
 const Benchmarks = lazy(() => import('./views/Benchmarks'))
 const Logs = lazy(() => import('./views/Logs'))
 const Worker = lazy(() => import('./views/Worker'))
 const Settings = lazy(() => import('./views/Settings'))
-const Chat = legacy(() => import('./components/ChatPlayground.jsx'))
 const Audio = legacy(() => import('./components/AudioPlayground.jsx'))
 const Live = legacy(() => import('./components/LiveStudio.jsx'))
 const ErrorBoundary = ErrorBoundaryJsx as unknown as Loose
@@ -37,7 +39,7 @@ const NAV: { route: Route; Icon: typeof Cog; main: boolean }[] = [
   { route: 'logs', Icon: Terminal, main: false },
   { route: 'settings', Icon: Cog, main: false },
 ]
-const NEEDS_LEGACY: Route[] = ['chat', 'live', 'audio']
+const NEEDS_LEGACY: Route[] = ['live', 'audio']
 
 function Jobs({ route }: { route: Route }) {
   const { t } = useT()
@@ -53,13 +55,18 @@ function Jobs({ route }: { route: Route }) {
   )
 }
 
+function newChat() {
+  openChat(null)
+  navigate('chat')
+}
+
 export default function App() {
   const { t } = useT()
   const route = useRoute()
   const { link } = useHive()
   const [more, setMore] = useState(false)
   const [help, setHelp] = useState(false)
-  const [chatOpened, setChatOpened] = useState(route === 'chat')
+  useKeyboardShortcuts({ onNewConversation: newChat, onToggleShortcutsHelp: () => setHelp((h) => !h), onEscape: undefined })
   const old = useLegacyStatus(NEEDS_LEGACY.includes(route))
 
   useEffect(() => {
@@ -68,7 +75,6 @@ export default function App() {
     return () => hive.stop()
   }, [])
   useEffect(() => {
-    if (route === 'chat') setChatOpened(true)  // resta montata: cambiare vista non deve troncare una risposta in corso
     setMore(false)
     document.title = `${t(`route.${route}`)} | Alveare`
   }, [route, t])
@@ -101,6 +107,7 @@ export default function App() {
           <ErrorBoundary key={route} onReset={hive.reconnect}>
             <Suspense fallback={<p className="page hint">{t('common.loading')}</p>}>
               {route === 'hive' && <Hive />}
+              {route === 'chat' && <Chat />}
               {route === 'models' && <Models />}
               {route === 'settings' && <Settings />}
               {route === 'live' && <div className="fill"><Live {...common} /></div>}
@@ -110,16 +117,6 @@ export default function App() {
               {route === 'benchmarks' && <Benchmarks />}
             </Suspense>
           </ErrorBoundary>
-          {chatOpened && (
-            <div className="fill" hidden={route !== 'chat'}>
-              <ErrorBoundary>
-                <Suspense fallback={<p className="page hint">{t('common.loading')}</p>}>
-                  <Chat {...common} activeModel={slots?.llm?.model || old.status?.model || ''} isServerRunning={slots?.llm?.status === 'running' || Boolean(old.status?.is_running)}
-                    onNavigateToChat={() => navigate('chat')} onOpenShortcutsHelp={() => setHelp(true)} />
-                </Suspense>
-              </ErrorBoundary>
-            </div>
-          )}
         </main>
       </div>
       <Toasts />

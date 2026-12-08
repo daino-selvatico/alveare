@@ -197,7 +197,7 @@ agenti. Ogni fase si chiude con test verdi, documentazione aggiornata e un tag `
 - **Fatto quando**: la CI fallisce se il server invia un messaggio fuori contratto o se i tipi TS non sono aggiornati.
 
 ### Fase 3: Nuova web UI (L)
-> **Stato**: **3a** fatta: shell in TypeScript (indirizzi con hash, stato da `/ws/state`, client API, avvisi), design "arnia dipinta" (un colore per tipo di dispositivo), viste Arnia, Modelli e Impostazioni con abbinamento QR. Chat, Audio e Live sono ancora quelle vecchie dentro la nuova shell. **3b** fatta: Operaio con le deleghe, Log in diretta, Benchmark dai risultati misurati, app installabile (PWA). Restano: Chat, Audio e Live, screenshot Playwright.
+> **Stato**: **3a** fatta: shell in TypeScript (indirizzi con hash, stato da `/ws/state`, client API, avvisi), design "arnia dipinta" (un colore per tipo di dispositivo), viste Arnia, Modelli e Impostazioni con abbinamento QR. Audio e Live sono ancora quelle vecchie dentro la nuova shell. **3b** fatta: Operaio con le deleghe, Log in diretta, Benchmark dai risultati misurati, app installabile (PWA). **3c** fatta: Chat (anche con l'operaio), che continua a rispondere cambiando vista. Restano: Audio e Live, screenshot Playwright.
 - Shell (router, store su `/ws/state`, client API, design system), poi le viste in ordine di rischio: Risorse e
   Modelli, Chat, Audio, Live, Operaio, Benchmark, Log, Impostazioni.
 - Ogni vista nuova sostituisce la vecchia solo quando ha almeno gli stessi test. I 116 test esistenti si migrano,
