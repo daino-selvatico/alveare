@@ -106,7 +106,7 @@ describe('Chat', () => {
   it('allega immagini e documenti trascinandoli', async () => {
     show(<Chat />)
     await act(async () => { fireEvent.drop(screen.getByRole('region', { name: 'Chat' }), { dataTransfer: { files: [new File(['x'], 'foto.png', { type: 'image/png' }), new File(['contenuto'], 'note.txt', { type: 'text/plain' })] } }) })
-    await screen.findByText('note.txt')
+    await screen.findByText('note.txt', {}, { timeout: 15000 })  // il lettore di documenti si scarica al primo uso
     expect(screen.getByText('foto.png')).toBeTruthy()
     write('Guarda')
     await sendIt()
@@ -114,7 +114,7 @@ describe('Chat', () => {
     expect(content.map((p) => p.type)).toEqual(['image_url', 'text', 'text'])
     expect(content[2]!.text).toContain('contenuto')
     await act(async () => end())
-  })
+  }, 20000)
 
   it('importa conversazioni e rifiuta i file estranei', () => {
     expect(importChats('non è json')).toBe(false)
