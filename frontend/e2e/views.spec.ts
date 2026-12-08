@@ -36,7 +36,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         await page.goto(`/#/${route}`)
         await expect(page.locator('main')).not.toContainText('Caricamento')
         const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze()
-        expect(violations.map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(', ')}`)).toEqual([])
+        expect(violations.map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => `${n.target.join(' ')} (${n.any[0]?.message ?? ''})`).join(', ')}`)).toEqual([])
       })
     }
   })

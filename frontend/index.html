@@ -8,6 +8,12 @@
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <meta name="theme-color" content="#14232a" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#edf2f1" media="(prefers-color-scheme: light)" />
+    <script>
+      // Prima del primo disegno, così chi usa il tema chiaro non vede un lampo scuro (poi se ne occupa state/theme.ts)
+      try { var c = localStorage.getItem('alveare_theme') } catch (e) { c = null }
+      var light = c === 'light' || (c !== 'dark' && matchMedia('(prefers-color-scheme: light)').matches)
+      document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark')
+    </script>
     <title>Alveare</title>
   </head>
   <body>
