@@ -479,7 +479,7 @@ uvicorn.run(app, host='$host', port=$port, log_level='info')
     if [ "$manifest" != "none" ]; then
       echo "Using NPU manifest: $manifest"
     fi
-    exec "$ROOT/runtime/cpp/build/alveare_runtime" "$weights_dir" "$manifest" "$port" --device "$device"
+    exec "$ROOT/runtime/cpp/build/alveare_runtime" "$weights_dir" "$manifest" --host "$host" "$port" --device "$device"
   fi
 }
 

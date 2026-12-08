@@ -39,7 +39,7 @@ const THOUGHT = [
 export function splitThinking(content: string): { thinking: string; text: string } {
   for (const re of THOUGHT) {
     const m = content.match(re)
-    if (m) return { thinking: m[1]!.trim(), text: content.replace(re, '').replace(/^(?:<\|channel\|?>text\n?|<channel>text\n?)/i, '').trim() }
+    if (m) return { thinking: m[1]!.replace(/^(?:\s*<?\|?(?:channel)?\|?>?\s*thought\n)+/i, '').trim(), text: content.replace(re, '').replace(/^(?:<\|channel\|?>text\n?|<channel>text\n?)/i, '').trim() }
   }
   return { thinking: '', text: content }
 }

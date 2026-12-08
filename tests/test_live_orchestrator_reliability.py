@@ -457,5 +457,13 @@ class TestLiveOrchestratorReliability(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("[TOOL_CALL", c["text"])
             self.assertNotIn("web_search", c["text"])
 
+
+class TestThoughtFilterSplitChannel(unittest.TestCase):
+    def test_channel_delimiter_and_name_in_separate_chunks(self):
+        f = StreamingThoughtFilter()
+        out = "".join(f.filter(c) for c in ["<|channel>", "thought", "\n", "ragiono", "<channel|>", "Ciao", " a te"])
+        self.assertEqual(out + f.flush(), "Ciao a te")
+
+
 if __name__ == "__main__":
     unittest.main()

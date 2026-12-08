@@ -95,7 +95,8 @@ class StreamingThoughtFilter:
                     self.in_thought = True
                     text = text[m_open.end():]
                 else:
-                    partial = re.search(r'<[a-zA-Z0-9_|]*$', text)
+                    # anche "<|channel>" da solo: il nome del canale arriva nel pezzo dopo
+                    partial = re.search(r'<(?:[a-zA-Z0-9_|]*|\|channel\|?>[a-z]*)$', text)
                     if partial and len(partial.group(0)) < 20:
                         out.append(text[:partial.start()])
                         self.tag_buffer = partial.group(0)
