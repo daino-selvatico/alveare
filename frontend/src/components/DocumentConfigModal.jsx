@@ -157,7 +157,7 @@ function DocumentConfigModalContent({
                   gap: '0.6rem',
                   padding: '0.65rem 0.85rem',
                   borderRadius: '8px',
-                  background: pageSelection === 'all' ? 'rgba(139, 92, 246, 0.15)' : 'rgba(0,0,0,0.2)',
+                  background: pageSelection === 'all' ? 'rgba(47, 116, 173, 0.15)' : 'rgba(0,0,0,0.2)',
                   border: `1px solid ${pageSelection === 'all' ? 'var(--accent-purple)' : 'var(--border-color)'}`,
                   cursor: 'pointer',
                   fontSize: '0.82rem'
@@ -177,7 +177,7 @@ function DocumentConfigModalContent({
                   gap: '0.6rem',
                   padding: '0.65rem 0.85rem',
                   borderRadius: '8px',
-                  background: pageSelection === 'first3' ? 'rgba(139, 92, 246, 0.15)' : 'rgba(0,0,0,0.2)',
+                  background: pageSelection === 'first3' ? 'rgba(47, 116, 173, 0.15)' : 'rgba(0,0,0,0.2)',
                   border: `1px solid ${pageSelection === 'first3' ? 'var(--accent-purple)' : 'var(--border-color)'}`,
                   cursor: 'pointer',
                   fontSize: '0.82rem'
@@ -197,7 +197,7 @@ function DocumentConfigModalContent({
                   gap: '0.6rem',
                   padding: '0.65rem 0.85rem',
                   borderRadius: '8px',
-                  background: pageSelection === 'custom' ? 'rgba(139, 92, 246, 0.15)' : 'rgba(0,0,0,0.2)',
+                  background: pageSelection === 'custom' ? 'rgba(47, 116, 173, 0.15)' : 'rgba(0,0,0,0.2)',
                   border: `1px solid ${pageSelection === 'custom' ? 'var(--accent-purple)' : 'var(--border-color)'}`,
                   cursor: 'pointer',
                   fontSize: '0.82rem'

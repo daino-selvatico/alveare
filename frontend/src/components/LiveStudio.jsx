@@ -311,12 +311,12 @@ export default function LiveStudio({ apiBase, status, onNavigateToControl = null
           const gradient = ctx.createLinearGradient(0, height, 0, 0);
           if (assistantSpeaking || assistantState === 'speaking') {
             gradient.addColorStop(0, '#10b981');
-            gradient.addColorStop(1, '#06b6d4');
+            gradient.addColorStop(1, '#4d9bd6');
           } else if (userSpeaking || assistantState === 'listening') {
             gradient.addColorStop(0, '#f59e0b');
             gradient.addColorStop(1, '#ef4444');
           } else if (assistantState === 'processing') {
-            gradient.addColorStop(0, '#8b5cf6');
+            gradient.addColorStop(0, '#2f74ad');
             gradient.addColorStop(1, '#3b82f6');
           } else {
             gradient.addColorStop(0, 'rgba(168, 85, 247, 0.4)');
@@ -1129,7 +1129,7 @@ export default function LiveStudio({ apiBase, status, onNavigateToControl = null
               fontSize: '0.85rem',
               fontWeight: 600,
               borderColor: showSettingsDrawer ? 'var(--accent-cyan)' : 'var(--border-color)',
-              background: showSettingsDrawer ? 'rgba(6, 182, 212, 0.15)' : 'rgba(0,0,0,0.25)',
+              background: showSettingsDrawer ? 'rgba(47, 116, 173, 0.15)' : 'rgba(0,0,0,0.25)',
               color: showSettingsDrawer ? 'var(--accent-cyan)' : 'var(--text-main)'
             }}
           >
@@ -1202,7 +1202,7 @@ export default function LiveStudio({ apiBase, status, onNavigateToControl = null
                 type="button"
                 className="btn-primary mobile-touch-target"
                 onClick={handleStartLive}
-                style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.65rem 1.25rem', minHeight: '44px', minWidth: '44px', fontSize: '0.9rem', fontWeight: 700, background: 'linear-gradient(135deg, #10b981 0%, #06b6d4 100%)' }}
+                style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.65rem 1.25rem', minHeight: '44px', minWidth: '44px', fontSize: '0.9rem', fontWeight: 700, background: 'linear-gradient(135deg, #10b981 0%, #4d9bd6 100%)' }}
               >
                 <Play size={16} /> {t('liveStudio.startSession')}
               </button>
@@ -1269,7 +1269,7 @@ export default function LiveStudio({ apiBase, status, onNavigateToControl = null
             padding: '0.75rem 1rem',
             borderRadius: '8px',
             border: 'none',
-            background: mode === 'live' ? 'linear-gradient(135deg, #10b981 0%, #06b6d4 100%)' : 'transparent',
+            background: mode === 'live' ? 'linear-gradient(135deg, #10b981 0%, #4d9bd6 100%)' : 'transparent',
             color: mode === 'live' ? 'white' : 'var(--text-muted)',
             fontWeight: mode === 'live' ? 800 : 600,
             fontSize: '0.92rem',
@@ -1356,7 +1356,7 @@ export default function LiveStudio({ apiBase, status, onNavigateToControl = null
           style={{
             padding: '1.25rem 1.5rem',
             borderRadius: '12px',
-            border: '1px solid rgba(6, 182, 212, 0.4)',
+            border: '1px solid rgba(47, 116, 173, 0.4)',
             background: 'rgba(15, 23, 42, 0.92)',
             display: 'flex',
             flexDirection: 'column',
@@ -1498,7 +1498,7 @@ export default function LiveStudio({ apiBase, status, onNavigateToControl = null
                   : (userSpeaking || assistantState === 'listening')
                   ? 'radial-gradient(circle, rgba(245, 158, 11, 0.4) 0%, rgba(245, 158, 11, 0) 70%)'
                   : assistantState === 'processing'
-                  ? 'radial-gradient(circle, rgba(139, 92, 246, 0.4) 0%, rgba(139, 92, 246, 0) 70%)'
+                  ? 'radial-gradient(circle, rgba(47, 116, 173, 0.4) 0%, rgba(47, 116, 173, 0) 70%)'
                   : isLiveActive
                   ? 'radial-gradient(circle, rgba(168, 85, 247, 0.3) 0%, rgba(168, 85, 247, 0) 70%)'
                   : 'transparent',
@@ -1529,9 +1529,9 @@ export default function LiveStudio({ apiBase, status, onNavigateToControl = null
                   background: assistantState === 'listening'
                     ? 'linear-gradient(135deg, #ef4444 0%, #f59e0b 100%)'
                     : assistantState === 'processing'
-                    ? 'linear-gradient(135deg, #8b5cf6 0%, #3b82f6 100%)'
+                    ? 'linear-gradient(135deg, #2f74ad 0%, #3b82f6 100%)'
                     : assistantState === 'speaking'
-                    ? 'linear-gradient(135deg, #10b981 0%, #06b6d4 100%)'
+                    ? 'linear-gradient(135deg, #10b981 0%, #4d9bd6 100%)'
                     : 'var(--gradient-brand)',
                   color: 'white',
                   display: 'flex',
@@ -1709,7 +1709,7 @@ export default function LiveStudio({ apiBase, status, onNavigateToControl = null
                       padding: '0.65rem 1rem',
                       borderRadius: '10px',
                       background: 'rgba(15, 23, 42, 0.7)',
-                      border: '1px solid rgba(6, 182, 212, 0.3)',
+                      border: '1px solid rgba(47, 116, 173, 0.3)',
                       color: 'var(--text-main)',
                       fontSize: '0.85rem'
                     }}
@@ -1833,7 +1833,7 @@ export default function LiveStudio({ apiBase, status, onNavigateToControl = null
           className="glass-card"
           style={{
             padding: '0.75rem 1.25rem',
-            background: 'linear-gradient(90deg, rgba(16, 185, 129, 0.08) 0%, rgba(6, 182, 212, 0.06) 100%)',
+            background: 'linear-gradient(90deg, rgba(16, 185, 129, 0.08) 0%, rgba(47, 116, 173, 0.06) 100%)',
             border: '1px solid rgba(16, 185, 129, 0.3)',
             borderRadius: '12px',
             display: 'flex',
@@ -1847,7 +1847,7 @@ export default function LiveStudio({ apiBase, status, onNavigateToControl = null
             <span
               className="badge"
               style={{
-                background: 'linear-gradient(135deg, #10b981 0%, #06b6d4 100%)',
+                background: 'linear-gradient(135deg, #10b981 0%, #4d9bd6 100%)',
                 color: '#032014',
                 fontWeight: 800,
                 fontSize: '0.82rem',

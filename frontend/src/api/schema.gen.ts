@@ -1252,6 +1252,8 @@ export interface components {
             endpoint: string | null;
             /** Engine */
             engine: string | null;
+            /** Engines */
+            engines: string[];
             /** Error */
             error: string;
             /** Extra */

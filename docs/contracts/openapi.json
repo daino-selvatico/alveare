@@ -2026,6 +2026,13 @@
       ],
       "title": "Engine"
      },
+     "engines": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Engines",
+      "type": "array"
+     },
      "error": {
       "title": "Error",
       "type": "string"
@@ -2131,6 +2138,7 @@
      "endpoint",
      "busy",
      "job",
+     "engines",
      "extra"
     ],
     "title": "Slot",

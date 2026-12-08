@@ -71,7 +71,7 @@ Uno slot è il posto in cui gira un modello:
 | `operaio` | `text-generation` | `llama.cpp` (il modello a cui delegare) |
 
 Campi: `status` (`stopped` | `starting` | `running` | `error`), `model` (id del catalogo, `null` se non
-riconosciuto), `model_ref` (quello scritto nello slot, es. l'id Hugging Face), `engine`, `device` (id v1),
+riconosciuto), `engines` (gli engine ammessi nello slot), `model_ref` (quello scritto nello slot, es. l'id Hugging Face), `engine`, `device` (id v1),
 `progress`, `step`, `error`, `tok_per_sec`, `endpoint`, `busy` (operazione in corso), `extra` (per l'operaio:
 profilo, richieste servite, inattività).
 

@@ -1203,7 +1203,7 @@ export default function ChatPlayground({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      style={{ display: 'flex', height: 'calc(100vh - 64px)', width: '100%', overflow: 'hidden', position: 'relative' }}
+      style={{ display: 'flex', height: '100%', width: '100%', overflow: 'hidden', position: 'relative' }}
       role="region"
       aria-label="Area Playground Chat Multimodale"
     >
@@ -1309,7 +1309,7 @@ export default function ChatPlayground({
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
             {metrics.tps > 0 && (
-              <span className="badge" style={{ background: 'rgba(6, 182, 212, 0.15)', color: 'var(--accent-cyan)', border: '1px solid rgba(6, 182, 212, 0.3)' }}>
+              <span className="badge" style={{ background: 'rgba(47, 116, 173, 0.15)', color: 'var(--accent-cyan)', border: '1px solid rgba(47, 116, 173, 0.3)' }}>
                 <Zap size={14} /> {t('chat.tokPerSec', { tps: metrics.isApprox ? `~${metrics.tps}` : metrics.tps, tokens: metrics.tokens, elapsed: metrics.elapsed })}
               </span>
             )}
@@ -1347,7 +1347,7 @@ export default function ChatPlayground({
         {models.length === 0 && !modelsLoading && (
           <div style={{
             padding: '1rem 1.5rem',
-            background: 'linear-gradient(90deg, rgba(245, 158, 11, 0.15) 0%, rgba(139, 92, 246, 0.15) 100%)',
+            background: 'linear-gradient(90deg, rgba(245, 158, 11, 0.15) 0%, rgba(47, 116, 173, 0.15) 100%)',
             borderBottom: '1px solid rgba(245, 158, 11, 0.3)',
             display: 'flex',
             alignItems: 'center',
@@ -1518,8 +1518,8 @@ export default function ChatPlayground({
                     {/* Message Bubble */}
                     <div style={{
                       flex: 1,
-                      background: isUser ? 'rgba(139, 92, 246, 0.15)' : 'var(--bg-card)',
-                      border: isUser ? '1px solid rgba(139, 92, 246, 0.3)' : '1px solid var(--border-color)',
+                      background: isUser ? 'rgba(47, 116, 173, 0.15)' : 'var(--bg-card)',
+                      border: isUser ? '1px solid rgba(47, 116, 173, 0.3)' : '1px solid var(--border-color)',
                       borderRadius: '14px',
                       padding: '1rem 1.25rem',
                       color: 'var(--text-main)',
@@ -1572,8 +1572,8 @@ export default function ChatPlayground({
                       {!isUser && thinking && (
                         <div style={{
                           marginBottom: '1rem',
-                          background: 'rgba(139, 92, 246, 0.08)',
-                          border: '1px solid rgba(139, 92, 246, 0.25)',
+                          background: 'rgba(47, 116, 173, 0.08)',
+                          border: '1px solid rgba(47, 116, 173, 0.25)',
                           borderRadius: '10px',
                           overflow: 'hidden'
                         }}>
@@ -1603,7 +1603,7 @@ export default function ChatPlayground({
                           {(isExpanded || (isCurrentlyGeneratingThis && !displayMessageText)) && (
                             <div style={{
                               padding: '0.85rem 1rem',
-                              borderTop: '1px solid rgba(139, 92, 246, 0.15)',
+                              borderTop: '1px solid rgba(47, 116, 173, 0.15)',
                               fontSize: '0.86rem',
                               lineHeight: '1.6',
                               color: 'var(--text-muted)',
@@ -1728,8 +1728,8 @@ export default function ChatPlayground({
               <div
                 key={att.id}
                 style={{
-                  background: 'rgba(139, 92, 246, 0.15)',
-                  border: '1px solid rgba(139, 92, 246, 0.3)',
+                  background: 'rgba(47, 116, 173, 0.15)',
+                  border: '1px solid rgba(47, 116, 173, 0.3)',
                   borderRadius: '6px',
                   padding: '0.25rem 0.55rem',
                   display: 'flex',

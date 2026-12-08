@@ -60,6 +60,7 @@ class SlotView:
     endpoint: Optional[str] = None
     busy: bool = False
     job: Optional[str] = None  # id del job di caricamento in corso
+    engines: List[str] = field(default_factory=list)  # engine ammessi nello slot
     extra: Dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> Dict[str, Any]:
@@ -136,7 +137,7 @@ class SlotManager:
             st = eng.status_dict()  # sempre dal vivo: l'operaio si avvia e si scarica da solo
             m = self._operaio_model(models)
             return SlotView(id=slot_id, label=spec["label"], task=spec["task"], status=st["status"],
-                            model=m.id if m else None, model_ref=st["model"], engine="llama.cpp",
+                            model=m.id if m else None, model_ref=st["model"], engine="llama.cpp", engines=list(spec["engines"]),
                             device=device_id_for_kind("cuda", devices),
                             progress=100.0 if st["status"] == "running" else 0.0,
                             step=f"profilo {st['profile']}" if st.get("profile") else "",
@@ -150,7 +151,7 @@ class SlotManager:
         engine = m.engine if m else (spec["engines"][0] if len(spec["engines"]) == 1 else None)
         kind = legacy_device_kind(engine, s.device) if engine else None
         return SlotView(id=slot_id, label=spec["label"], task=spec["task"], status=s.status,
-                        model=m.id if m else None, model_ref=s.model, engine=engine,
+                        model=m.id if m else None, model_ref=s.model, engine=engine, engines=list(spec["engines"]),
                         device=device_id_for_kind(kind, devices), progress=s.load_progress, step=s.load_step,
                         error=s.last_error, tok_per_sec=s.tok_per_sec if slot_id == "llm" else None,
                         endpoint=f"http://{s.host}:{s.port}" if slot_id == "llm" else None,

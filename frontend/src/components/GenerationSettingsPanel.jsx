@@ -111,7 +111,7 @@ export default function GenerationSettingsPanel({
             <div style={{
               padding: '0.45rem',
               borderRadius: '10px',
-              background: 'rgba(139, 92, 246, 0.15)',
+              background: 'rgba(47, 116, 173, 0.15)',
               color: 'var(--accent-purple)',
               display: 'flex'
             }}>
@@ -206,7 +206,7 @@ export default function GenerationSettingsPanel({
                       fontSize: '0.75rem',
                       borderRadius: '6px',
                       border: '1px solid var(--border-color)',
-                      background: currentSettings.systemPrompt === preset.prompt ? 'rgba(139, 92, 246, 0.25)' : 'rgba(255, 255, 255, 0.04)',
+                      background: currentSettings.systemPrompt === preset.prompt ? 'rgba(47, 116, 173, 0.25)' : 'rgba(255, 255, 255, 0.04)',
                       color: currentSettings.systemPrompt === preset.prompt ? 'white' : 'var(--text-muted)',
                       cursor: 'pointer',
                       transition: 'all 0.15s ease'
@@ -225,8 +225,8 @@ export default function GenerationSettingsPanel({
             className="glass-card"
             style={{
               padding: '1.1rem',
-              borderColor: currentSettings.enableThinking ? 'rgba(139, 92, 246, 0.3)' : 'var(--border-color)',
-              background: currentSettings.enableThinking ? 'rgba(139, 92, 246, 0.08)' : 'var(--bg-card)'
+              borderColor: currentSettings.enableThinking ? 'rgba(47, 116, 173, 0.3)' : 'var(--border-color)',
+              background: currentSettings.enableThinking ? 'rgba(47, 116, 173, 0.08)' : 'var(--bg-card)'
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -234,7 +234,7 @@ export default function GenerationSettingsPanel({
                 <div style={{
                   padding: '0.4rem',
                   borderRadius: '8px',
-                  background: currentSettings.enableThinking ? 'rgba(139, 92, 246, 0.2)' : 'rgba(255, 255, 255, 0.05)',
+                  background: currentSettings.enableThinking ? 'rgba(47, 116, 173, 0.2)' : 'rgba(255, 255, 255, 0.05)',
                   color: currentSettings.enableThinking ? 'var(--accent-purple)' : 'var(--text-muted)'
                 }}>
                   <Brain size={18} aria-hidden="true" />
@@ -607,8 +607,8 @@ export default function GenerationSettingsPanel({
                 justify: 'center',
                 fontSize: '0.82rem',
                 padding: '0.55rem',
-                background: 'rgba(139, 92, 246, 0.15)',
-                borderColor: 'rgba(139, 92, 246, 0.3)',
+                background: 'rgba(47, 116, 173, 0.15)',
+                borderColor: 'rgba(47, 116, 173, 0.3)',
                 color: 'var(--accent-purple)'
               }}
               title={t('settingsPanel.saveDefaultsTitle')}

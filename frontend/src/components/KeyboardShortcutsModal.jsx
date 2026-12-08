@@ -100,8 +100,8 @@ export default function KeyboardShortcutsModal({ isOpen, onClose }) {
                 width: '36px',
                 height: '36px',
                 borderRadius: '10px',
-                background: 'rgba(139, 92, 246, 0.15)',
-                border: '1px solid rgba(139, 92, 246, 0.3)',
+                background: 'rgba(47, 116, 173, 0.15)',
+                border: '1px solid rgba(47, 116, 173, 0.3)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center'
