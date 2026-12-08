@@ -16,3 +16,8 @@ createRoot(document.getElementById('root')!).render(
     </I18nProvider>
   </StrictMode>,
 )
+
+// Solo per rendere l'app installabile: nessuna risposta viene salvata (vedi public/sw.js).
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => { /* certificato non attendibile: l'app funziona lo stesso */ })
+}

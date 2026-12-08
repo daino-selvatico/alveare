@@ -7,6 +7,7 @@ import { mockApi, show } from './testing'
 let calls: ReturnType<typeof mockApi>
 beforeEach(() => {
   window.location.hash = ''
+  HTMLCanvasElement.prototype.getContext = vi.fn(() => null)
   vi.stubGlobal('WebSocket', class { close() { /* finto */ } })
   calls = mockApi({ 'GET /api/v1/models': [], 'GET /api/status': { slots: {} }, 'GET /api/models': [], 'GET /api/version': { version: '1' }, 'GET /api/logs': { logs: [] } })
 })
@@ -28,7 +29,7 @@ describe('App', () => {
     show(<App />)
     await go('#/models')
     expect(calls.some((c) => c.path === '/api/status')).toBe(false)
-    await go('#/benchmarks')
+    await go('#/live')
     await waitFor(() => expect(calls.some((c) => c.path === '/api/status')).toBe(true))
   })
 

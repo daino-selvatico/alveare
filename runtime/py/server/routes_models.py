@@ -8,16 +8,17 @@ import signal
 import re
 import threading
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from runtime.py import contracts
+from runtime.py.benchmarks import list_results
 from runtime.py.jobs import Job
 from tools.setup_model import SUPPORTED_MODELS
-from runtime.py.server.context import ROOT_DIR, append_log, get_catalog, get_slot_manager, job_registry, setup_state, state
+from runtime.py.server.context import ROOT_DIR, append_log, get_catalog, get_slot_manager, job_registry, load_config, setup_state, state
 from runtime.py.server.engines import discover_models, stop_slot
 
 router = APIRouter()
@@ -485,6 +486,11 @@ async def npu_check():
         "pyxrt_import": pyxrt_import,
         "all_ok": device_node and pyxrt_import
     }
+
+
+@router.get("/api/v1/benchmarks", tags=["v1"], responses=contracts.doc(List[contracts.BenchmarkResult]))
+def v1_benchmarks():
+    return list_results((load_config().get("benchmarks") or {}).get("dir"))
 
 
 @router.post("/api/v1/models", status_code=202, tags=["v1"], responses=contracts.doc(contracts.JobResponse, 202))

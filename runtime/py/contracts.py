@@ -100,6 +100,23 @@ class CatalogEntry(Contract):
     installed: bool
 
 
+class BenchmarkContext(Contract):
+    ctx: int
+    prefill_tps: Optional[float]
+    decode_tps: float
+    needles: Optional[str]  # informazioni ritrovate nel testo lungo, es. "4/4"
+
+
+class BenchmarkResult(Contract):
+    id: str
+    model: str
+    tag: str
+    started: str
+    contexts: List[BenchmarkContext]
+    tools: Optional[str]
+    code: Optional[str]
+
+
 class JobInfo(Contract):
     id: str
     kind: str
