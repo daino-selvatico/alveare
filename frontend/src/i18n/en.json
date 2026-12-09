@@ -356,7 +356,13 @@
     "offline": "Offline mode (no downloads)",
     "legacy": "Use the old Python server",
     "save": "Save",
-    "saved": "Settings saved"
+    "saved": "Settings saved",
+    "phone": "This phone",
+    "phoneHint": "The voice assistant listens for the wake word even with the screen off.",
+    "voice": "Open the voice assistant",
+    "unpair": "Forget this PC",
+    "unpairConfirm": "Forget this PC? You will need a new QR code to use it again.",
+    "phoneRole": "This phone is paired as a user: install or delete models from the PC."
   },
   "errorBoundary": {
     "title": "An unexpected error occurred",

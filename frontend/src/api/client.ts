@@ -1,4 +1,6 @@
 // Client delle API di alveare: un solo punto per URL, token ed errori.
+import { nativeToken } from '../native'
+
 const TOKEN_KEY = 'alveare_token'
 
 export const apiBase: string = import.meta.env.DEV && import.meta.env.VITE_API_BASE
@@ -6,6 +8,8 @@ export const apiBase: string = import.meta.env.DEV && import.meta.env.VITE_API_B
   : window.location.origin
 
 export function getToken(): string | null {
+  const fromApp = nativeToken()
+  if (fromApp) return fromApp
   try { return localStorage.getItem(TOKEN_KEY) } catch { return null }
 }
 

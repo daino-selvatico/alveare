@@ -9,6 +9,7 @@ import { useT } from '../i18n'
 import { useHive } from '../state/hive'
 import { useModels } from '../state/models'
 import { navigate } from '../state/route'
+import { inApp, saveBlob } from '../native'
 import { notify, notifyError } from '../ui/toast'
 
 const LANGS = ['auto', 'it', 'en', 'de', 'es', 'fr', 'ja', 'ko', 'ru', 'ar', 'nl', 'pl', 'tr', 'zh']
@@ -113,11 +114,7 @@ function Listen({ slot }: { slot: Slot | undefined }) {
   }
   const all = lines.map((l) => l.text).join('\n')
   function save() {
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([all], { type: 'text/plain' }))
-    a.download = `${t('audio.fileName')}.txt`
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+    saveBlob(new Blob([all], { type: 'text/plain' }), `${t('audio.fileName')}.txt`).catch((e) => notifyError(e, t))
   }
   const names = new Intl.DisplayNames([language], { type: 'language' })
   return (
@@ -285,7 +282,7 @@ function Speak({ slot }: { slot: Slot | undefined }) {
           <p className="hint" role="status">{busy ? now || t('audio.preparing') : ''}</p>
         </div>
       </form>
-      {clips.length > 0 && <ul className="clips">{clips.map((c) => <li key={c.id}><p className="clamp">{c.text}</p><audio controls src={c.url} /><a className="quiet" href={c.url} download={`${t('audio.clipName')}.wav`}>{t('audio.download')}</a></li>)}</ul>}
+      {clips.length > 0 && <ul className="clips">{clips.map((c) => <li key={c.id}><p className="clamp">{c.text}</p><audio controls src={c.url} /><a className="quiet" href={c.url} download={`${t('audio.clipName')}.wav`} onClick={(e) => { if (!inApp()) return; e.preventDefault(); void fetch(c.url).then((r) => r.blob()).then((b) => saveBlob(b, `${t('audio.clipName')}.wav`)).catch((err) => notifyError(err, t)) }}>{t('audio.download')}</a></li>)}</ul>}
     </section>
   )
 }

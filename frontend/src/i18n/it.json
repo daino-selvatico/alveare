@@ -356,7 +356,13 @@
     "offline": "Modalità offline (nessun download)",
     "legacy": "Usa il vecchio server Python",
     "save": "Salva",
-    "saved": "Impostazioni salvate"
+    "saved": "Impostazioni salvate",
+    "phone": "Questo telefono",
+    "phoneHint": "L'assistente vocale ascolta la parola di attivazione anche a schermo spento.",
+    "voice": "Apri l'assistente vocale",
+    "unpair": "Dimentica questo PC",
+    "unpairConfirm": "Dimenticare questo PC? Per usarlo di nuovo serve un QR nuovo.",
+    "phoneRole": "Il telefono è abbinato come utente: installare o cancellare modelli si fa dal PC."
   },
   "errorBoundary": {
     "title": "Si è verificato un errore imprevisto",
