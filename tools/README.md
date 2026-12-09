@@ -12,6 +12,11 @@ Helper scripts and offline tooling.
 - `chat.py` — minimal streaming terminal chat client (OpenAI endpoint). Wrapped by `alveare chat`.
 - `convert/` — GGUF → Alveare tiled Q4 weight-layout helpers (the shared Q4_0 packing).
 - `ref/` — CPU/numpy/HF reference implementations (the correctness oracles).
+- `build_kernels.py` — AOT-compile the NPU kernels for a model's shapes into `kernels/build/`
+  and write `manifest.json`. gemv and gemm of a shape are always compiled together (same
+  weight format); see `docs/kernels.md`.
+- `kernel_format.py` — the gemv/gemm weight-format rules, and a check of a built manifest
+  that needs no NPU: `python tools/kernel_format.py kernels/build/manifest.json`.
 - `verify_same_input.py` — side-by-side greedy token comparison vs `llama.cpp`.
 
 Prefer the top-level CLI: `alveare quantize [alias] <gguf> [--arch A]` auto-detects the
