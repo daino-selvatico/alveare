@@ -161,7 +161,7 @@ export default function Settings() {
           <h2>{t('settings.phone')}</h2>
           <p className="hint">{t('settings.phoneHint')}</p>
           <div className="row tight">
-            <button type="button" onClick={() => app.openVoice()}>{t('settings.voice')}</button>
+            <button type="button" className="btn" onClick={() => app.openVoice()}>{t('settings.voice')}</button>
             <button type="button" className="quiet" onClick={() => { if (window.confirm(t('settings.unpairConfirm'))) app.forget() }}>{t('settings.unpair')}</button>
           </div>
         </section>
