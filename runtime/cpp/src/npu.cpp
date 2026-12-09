@@ -553,13 +553,21 @@ void NpuRegistry::run_gemm_streamed(int B, int N, int K, const void* packed,
     prof::ScopedTimer _prof_timer(nullptr);
     LoadedKernel& lk = impl_->ensure_loaded("gemm", N, K, B);
 
+    // The weight arrives as packed on disk (20-byte Q4 blocks). A gemm built for
+    // 18-byte blocks (v4, qblk=18) must get the 2 pad bytes of each block dropped,
+    // like create_gemv_weight does for resident weights; otherwise it reads the
+    // buffer with the wrong stride and returns garbage.
+    const bool drop_pad = (lk.spec.qblk == 18 && nbytes % 20 == 0);
+    const size_t nblk = nbytes / 20;
+    const size_t dev_bytes = drop_pad ? nblk * 18 : nbytes;
+
     // Upload the (non-resident) weight into a per-kernel scratch BO. Grown on
     // demand and reused across calls of the same gemm shape; this is the prefill
     // path only, so the per-chunk re-upload cost is acceptable.
-    if (lk.w_scratch_bytes < nbytes) {
-        lk.w_scratch = xrt::bo(impl_->device, nbytes, XRT_BO_FLAGS_HOST_ONLY,
+    if (lk.w_scratch_bytes < dev_bytes) {
+        lk.w_scratch = xrt::bo(impl_->device, dev_bytes, XRT_BO_FLAGS_HOST_ONLY,
                                lk.kernel.group_id(3));
-        lk.w_scratch_bytes = nbytes;
+        lk.w_scratch_bytes = dev_bytes;
     }
     // Measurement scaffold: separate weight-upload cost (what a resident weight
     // would eliminate) from kernel compute. Prints once per (N,K,B) shape.
@@ -567,7 +575,13 @@ void NpuRegistry::run_gemm_streamed(int B, int N, int K, const void* packed,
     using _pc = std::chrono::steady_clock;
     auto _t0 = kProfStream ? _pc::now() : _pc::time_point{};
 
-    std::memcpy(lk.w_scratch.map<void*>(), packed, nbytes);
+    if (drop_pad) {
+        auto* dst = lk.w_scratch.map<uint8_t*>();
+        const auto* src = static_cast<const uint8_t*>(packed);
+        for (size_t b = 0; b < nblk; ++b) std::memcpy(dst + b * 18, src + b * 20, 18);
+    } else {
+        std::memcpy(lk.w_scratch.map<void*>(), packed, nbytes);
+    }
     lk.w_scratch.sync(XCL_BO_SYNC_BO_TO_DEVICE);
 
     auto _t1 = kProfStream ? _pc::now() : _pc::time_point{};
