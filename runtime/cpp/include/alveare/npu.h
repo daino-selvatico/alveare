@@ -31,6 +31,7 @@ struct KernelSpec {
     int k_tile = 0;
     int n_cores = 0;
     int qblk = 20;      // gemv: bytes per 32-weight Q4 block on the device (20 or 18)
+    std::string layout; // gemm: "v2" = host-tiled x / y (alveare/gemm_layout.h), "" = plain
     std::string xclbin; // filename, relative to the manifest directory
     std::string insts;  // filename, relative to the manifest directory
 };

@@ -92,6 +92,12 @@ def apply_recorded_formats(entries: list[dict], out: Path) -> None:
         fmt = read_format(out, name)
         if fmt and "qblk" in fmt:
             e["qblk"] = int(fmt["qblk"])
+        if fmt is not None and e.get("kind") == "gemm":
+            # x/y layout of the gemm (runtime tiles x and untiles y for "v2")
+            if fmt.get("layout"):
+                e["layout"] = fmt["layout"]
+            else:
+                e.pop("layout", None)
 
 
 def drop_unpaired_gemm(entries: list[dict]) -> list[str]:

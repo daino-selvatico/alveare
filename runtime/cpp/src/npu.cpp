@@ -16,6 +16,7 @@
 #include "nlohmann/json.hpp"
 
 #include "alveare/bf16.h"
+#include "alveare/gemm_layout.h"
 
 #include <xrt/xrt_bo.h>
 #include <xrt/xrt_device.h>
@@ -277,6 +278,7 @@ NpuRegistry::NpuRegistry(const std::string& manifest_path, unsigned device_index
         s.k_tile = e.value("k_tile", 0);
         s.n_cores = e.value("n_cores", 0);
         s.qblk = e.value("qblk", 20);
+        s.layout = e.value("layout", std::string{});
         s.xclbin = e.value("xclbin", std::string{});
         s.insts = e.value("insts", std::string{});
         impl_->specs.push_back(std::move(s));
@@ -507,6 +509,31 @@ void NpuRegistry::run_gemv_multi_in_batch(int N, int K, const std::vector<Weight
     }
 }
 
+// gemm activations in / results out, in the layout the kernel was built for.
+static void gemm_put_x(LoadedKernel& lk, int B, int K, const void* x_bf16) {
+    if (lk.spec.layout == "v2") {
+        gemm_v2_tile_x(static_cast<const uint16_t*>(x_bf16), B, K, lk.spec.k_tile,
+                       lk.x_bo.map<uint16_t*>());
+    } else {
+        std::memcpy(lk.x_bo.map<void*>(), x_bf16, size_t(B) * K * sizeof(uint16_t));
+    }
+    lk.x_bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+}
+
+static void gemm_get_y(LoadedKernel& lk, int B, int N, void* y_bf16) {
+    lk.y_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+    // The mmul gemm kernel outputs fp32; convert to bf16 for the caller.
+    const float* yf = lk.y_bo.map<const float*>();
+    uint16_t* yout = static_cast<uint16_t*>(y_bf16);
+    if (lk.spec.layout == "v2") {
+        gemm_v2_untile_y(yf, N, B, lk.spec.m, [&](int b, int n, float v) {
+            yout[size_t(b) * N + n] = bf16(v).v;
+        });
+        return;
+    }
+    for (size_t i = 0; i < size_t(B) * N; ++i) yout[i] = bf16(yf[i]).v;
+}
+
 void NpuRegistry::run_gemm(int B, int N, int K, WeightHandle w, const void* x_bf16,
                            void* y_bf16) {
     prof::ScopedTimer _prof_timer(nullptr);
@@ -524,16 +551,14 @@ void NpuRegistry::run_gemm(int B, int N, int K, WeightHandle w, const void* x_bf
 
     LoadedKernel& lk = impl_->ensure_loaded("gemm", N, K, B);
 
-    std::memcpy(lk.x_bo.map<void*>(), x_bf16, size_t(B) * K * sizeof(uint16_t));
-    lk.x_bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+    gemm_put_x(lk, B, K, x_bf16);
 
     auto run = lk.kernel(impl_->opcode, lk.instr, lk.ninstr, rw.bo, lk.x_bo, lk.y_bo);
     run.wait();
 
-    lk.y_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
-    // The mmul gemm kernel outputs fp32; convert to bf16 for the caller.
-    const float* yf = lk.y_bo.map<const float*>();
     if (std::getenv("ALVEARE_DUMP_Y")) {
+        lk.y_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+        const float* yf = lk.y_bo.map<const float*>();
         std::fprintf(stderr, "[dump] B=%d N=%d K=%d y_bytes=%zu\n", B, N, K, size_t(B)*N*4);
         std::fprintf(stderr, "[dump] yf fp32 [0..11]:");
         for (int i = 0; i < 12; ++i) std::fprintf(stderr, " %.5f", yf[i]);
@@ -544,8 +569,7 @@ void NpuRegistry::run_gemm(int B, int N, int K, WeightHandle w, const void* x_bf
         for (int i = 0; i < 16; ++i) { bf16 v; v.v = yb16[i]; std::fprintf(stderr, " %.5f", v.to_float()); }
         std::fprintf(stderr, "\n");
     }
-    uint16_t* yout = static_cast<uint16_t*>(y_bf16);
-    for (size_t i = 0; i < size_t(B) * N; ++i) yout[i] = bf16(yf[i]).v;
+    gemm_get_y(lk, B, N, y_bf16);
 }
 
 void NpuRegistry::run_gemm_streamed(int B, int N, int K, const void* packed,
@@ -586,8 +610,7 @@ void NpuRegistry::run_gemm_streamed(int B, int N, int K, const void* packed,
 
     auto _t1 = kProfStream ? _pc::now() : _pc::time_point{};
 
-    std::memcpy(lk.x_bo.map<void*>(), x_bf16, size_t(B) * K * sizeof(uint16_t));
-    lk.x_bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+    gemm_put_x(lk, B, K, x_bf16);
 
     auto run = lk.kernel(impl_->opcode, lk.instr, lk.ninstr, lk.w_scratch, lk.x_bo, lk.y_bo);
     run.wait();
@@ -603,11 +626,7 @@ void NpuRegistry::run_gemm_streamed(int B, int N, int K, const void* packed,
                          N, K, B, up_ms, nbytes / 1e6, cp_ms);
     }
 
-    lk.y_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
-    // The mmul gemm kernel outputs fp32; convert to bf16 for the caller.
-    const float* yf = lk.y_bo.map<const float*>();
-    uint16_t* yout = static_cast<uint16_t*>(y_bf16);
-    for (size_t i = 0; i < size_t(B) * N; ++i) yout[i] = bf16(yf[i]).v;
+    gemm_get_y(lk, B, N, y_bf16);
 }
 
 void NpuRegistry::run_ffn_fused(int H, int I, const std::string& activation, WeightHandle w,
