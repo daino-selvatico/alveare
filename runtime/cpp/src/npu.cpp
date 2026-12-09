@@ -1,5 +1,6 @@
 #include "alveare/npu.h"
 
+#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <string>
@@ -368,6 +369,60 @@ WeightHandle NpuRegistry::create_ffn_fused_weight(int H, int I, const std::strin
     return static_cast<WeightHandle>(impl_->weights.size() - 1);
 }
 
+// --- NPU output read-back ------------------------------------------------------
+// The output BOs are host memory the NPU writes by DMA. Reading y straight after
+// run.wait() + sync(FROM_DEVICE) sometimes returned STALE cache lines: the tail of
+// y (64-byte blocks written by the last core of the last column) still held the
+// previous call's values. That corrupted ~1% of gemv calls on the 12B (wrong FFN
+// tiles -> incoherent and non-deterministic answers). Writing the buffer and
+// flushing it to the device BEFORE the launch leaves no stale line behind
+// (measured: dozens of corrupted calls in 8000 without, none with). The fill is
+// also a sentinel no kernel writes (bf16 / fp32 NaN with every bit set): if any
+// survives the wait, re-sync until the data is there.
+// ALVEARE_NO_OUTPUT_GUARD=1 restores the old behaviour (for measurements only).
+static bool output_guard_on() {
+    static const bool on = std::getenv("ALVEARE_NO_OUTPUT_GUARD") == nullptr;
+    return on;
+}
+
+static void arm_output(xrt::bo& bo, size_t bytes) {
+    if (!output_guard_on()) return;
+    std::memset(bo.map<void*>(), 0xFF, bytes);
+    bo.sync(XCL_BO_SYNC_BO_TO_DEVICE, bytes, 0);
+}
+
+template <typename Word>
+static size_t count_sentinels(const xrt::bo& bo, size_t bytes) {
+    const Word* y = const_cast<xrt::bo&>(bo).map<const Word*>();
+    const Word s = static_cast<Word>(~Word(0));
+    size_t c = 0;
+    for (size_t i = 0, n = bytes / sizeof(Word); i < n; ++i) c += (y[i] == s);
+    return c;
+}
+
+// word = bytes per output value (2 for bf16, 4 for fp32).
+static void collect_output(xrt::bo& bo, size_t bytes, size_t word, const char* what) {
+    bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE, bytes, 0);
+    if (!output_guard_on()) return;
+    auto pending = [&] {
+        return word == 4 ? count_sentinels<uint32_t>(bo, bytes) : count_sentinels<uint16_t>(bo, bytes);
+    };
+    size_t left = pending();
+    if (left == 0) return;
+    static std::atomic<uint64_t> events{0};
+    const uint64_t k = ++events;
+    const size_t late = left;
+    const auto t0 = std::chrono::steady_clock::now();
+    while (left && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(20)) {
+        bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE, bytes, 0);
+        left = pending();
+    }
+    if (k <= 20 || left)
+        std::fprintf(stderr, "[npu] %s: %zu of %zu output values not written at run end, %s after %.3f ms\n",
+                     what, late, bytes / word, left ? "STILL MISSING" : "arrived",
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
+
 void NpuRegistry::run_gemv(int N, int K, WeightHandle w, const void* x_bf16,
                            void* y_bf16) {
     prof::ScopedTimer _prof_timer(nullptr);
@@ -390,13 +445,14 @@ void NpuRegistry::run_gemv(int N, int K, WeightHandle w, const void* x_bf16,
     std::memcpy(lk.x_bo.map<void*>(), x_bf16, size_t(K) * sizeof(uint16_t));
     lk.x_bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
 
+    arm_output(lk.y_bo, size_t(N) * sizeof(uint16_t));
     auto t1 = gp ? gclk::now() : gclk::time_point{};
     auto run = lk.kernel(impl_->opcode, lk.instr, lk.ninstr, rw.bo, lk.x_bo,
                          lk.y_bo);
     run.wait();
     auto t2 = gp ? gclk::now() : gclk::time_point{};
 
-    lk.y_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+    collect_output(lk.y_bo, size_t(N) * sizeof(uint16_t), 2, "gemv");
     std::memcpy(y_bf16, lk.y_bo.map<void*>(), size_t(N) * sizeof(uint16_t));
 
     if (gp) {
@@ -431,6 +487,8 @@ void NpuRegistry::run_gemv_batch(int N, int K, const std::vector<WeightHandle>& 
     std::memcpy(x_map, x_bf16, size_t(K) * sizeof(uint16_t));
     lk.x_bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
 
+    for (size_t i = 0; i < num_tiles; ++i) arm_output(lk.y_bos[i], out_bytes);
+
     // 2. One-shot asynchronous launch of all tiles
     std::vector<xrt::run> runs;
     runs.reserve(num_tiles);
@@ -450,7 +508,7 @@ void NpuRegistry::run_gemv_batch(int N, int K, const std::vector<WeightHandle>& 
     // 4. Download and concatenate outputs
     uint16_t* dst = static_cast<uint16_t*>(y_bf16_concat);
     for (size_t i = 0; i < num_tiles; ++i) {
-        lk.y_bos[i].sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+        collect_output(lk.y_bos[i], out_bytes, 2, "gemv batch");
         std::memcpy(dst + i * N, lk.y_bos[i].map<void*>(), out_bytes);
     }
 }
@@ -485,6 +543,8 @@ void NpuRegistry::run_gemv_multi_in_batch(int N, int K, const std::vector<Weight
         lk.x_bos[i].sync(XCL_BO_SYNC_BO_TO_DEVICE);
     }
 
+    for (size_t i = 0; i < num_tiles; ++i) arm_output(lk.y_bos[i], out_bytes);
+
     // 2. One-shot asynchronous launch of all tiles
     std::vector<xrt::run> runs;
     runs.reserve(num_tiles);
@@ -504,7 +564,7 @@ void NpuRegistry::run_gemv_multi_in_batch(int N, int K, const std::vector<Weight
     // 4. Download and concatenate outputs
     uint16_t* dst = static_cast<uint16_t*>(y_bf16_concat);
     for (size_t i = 0; i < num_tiles; ++i) {
-        lk.y_bos[i].sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+        collect_output(lk.y_bos[i], out_bytes, 2, "gemv batch");
         std::memcpy(dst + i * N, lk.y_bos[i].map<void*>(), out_bytes);
     }
 }
@@ -520,8 +580,8 @@ static void gemm_put_x(LoadedKernel& lk, int B, int K, const void* x_bf16) {
     lk.x_bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
 }
 
-static void gemm_get_y(LoadedKernel& lk, int B, int N, void* y_bf16) {
-    lk.y_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+static void gemm_get_y(LoadedKernel& lk, int B, int N, void* y_bf16, const char* what) {
+    collect_output(lk.y_bo, size_t(B) * N * sizeof(float), 4, what);
     // The mmul gemm kernel outputs fp32; convert to bf16 for the caller.
     const float* yf = lk.y_bo.map<const float*>();
     uint16_t* yout = static_cast<uint16_t*>(y_bf16);
@@ -553,6 +613,8 @@ void NpuRegistry::run_gemm(int B, int N, int K, WeightHandle w, const void* x_bf
 
     gemm_put_x(lk, B, K, x_bf16);
 
+    const size_t y_bytes = size_t(B) * N * sizeof(float);
+    arm_output(lk.y_bo, y_bytes);
     auto run = lk.kernel(impl_->opcode, lk.instr, lk.ninstr, rw.bo, lk.x_bo, lk.y_bo);
     run.wait();
 
@@ -569,7 +631,7 @@ void NpuRegistry::run_gemm(int B, int N, int K, WeightHandle w, const void* x_bf
         for (int i = 0; i < 16; ++i) { bf16 v; v.v = yb16[i]; std::fprintf(stderr, " %.5f", v.to_float()); }
         std::fprintf(stderr, "\n");
     }
-    gemm_get_y(lk, B, N, y_bf16);
+    gemm_get_y(lk, B, N, y_bf16, "gemm");
 }
 
 void NpuRegistry::run_gemm_streamed(int B, int N, int K, const void* packed,
@@ -612,6 +674,8 @@ void NpuRegistry::run_gemm_streamed(int B, int N, int K, const void* packed,
 
     gemm_put_x(lk, B, K, x_bf16);
 
+    const size_t y_bytes = size_t(B) * N * sizeof(float);
+    arm_output(lk.y_bo, y_bytes);
     auto run = lk.kernel(impl_->opcode, lk.instr, lk.ninstr, lk.w_scratch, lk.x_bo, lk.y_bo);
     run.wait();
 
@@ -626,7 +690,7 @@ void NpuRegistry::run_gemm_streamed(int B, int N, int K, const void* packed,
                          N, K, B, up_ms, nbytes / 1e6, cp_ms);
     }
 
-    gemm_get_y(lk, B, N, y_bf16);
+    gemm_get_y(lk, B, N, y_bf16, "gemm streamed");
 }
 
 void NpuRegistry::run_ffn_fused(int H, int I, const std::string& activation, WeightHandle w,
@@ -643,11 +707,13 @@ void NpuRegistry::run_ffn_fused(int H, int I, const std::string& activation, Wei
     std::memcpy(lk.x_bo.map<void*>(), x_bf16, size_t(H) * sizeof(uint16_t));
     lk.x_bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
 
+    const size_t y_bytes = size_t(lk.spec.n_cores) * size_t(H) * sizeof(uint16_t);
+    arm_output(lk.y_bo, y_bytes);
     auto run = lk.kernel(impl_->opcode, lk.instr, lk.ninstr, rw.bo, lk.x_bo,
                          lk.y_bo);
     run.wait();
 
-    lk.y_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+    collect_output(lk.y_bo, y_bytes, 2, "ffn_fused");
     
     // CPU reduction: sum the n_cores partial results into y_bf16
     const uint16_t* y_partial = lk.y_bo.map<const uint16_t*>();
