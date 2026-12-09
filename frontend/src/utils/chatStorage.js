@@ -1,3 +1,4 @@
+import { saveBlob } from '../native';
 /**
  * LocalStorage utilities for Alveare conversation history management.
  */
@@ -358,13 +359,6 @@ export function exportConversationsToFile(target) {
 
   const jsonStr = JSON.stringify(convs, null, 2);
   const blob = new Blob([jsonStr], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  return saveBlob(blob, filename);
 }
 

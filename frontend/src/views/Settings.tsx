@@ -4,6 +4,7 @@ import { api, getToken, setToken } from '../api/client'
 import type { components } from '../api/schema.gen'
 import type { TokenInfo } from '../api/types'
 import { useT } from '../i18n'
+import { native } from '../native'
 import { hive } from '../state/hive'
 import { setTheme, useTheme, type ThemeChoice } from '../state/theme'
 import { Dialog } from '../ui/Dialog'
@@ -144,6 +145,7 @@ export default function Settings() {
   }, [])
   useEffect(load, [load])
   const admin = who?.role === 'admin'
+  const app = native()
   return (
     <div className="page page-narrow">
       <header className="page-head"><h1>{t('route.settings')}</h1></header>
@@ -154,10 +156,21 @@ export default function Settings() {
           <label>{t('settings.language')}<select value={language} onChange={(e) => setLanguage(e.target.value as 'it' | 'en')}><option value="it">Italiano</option><option value="en">English</option></select></label>
         </div>
       </section>
+      {app && (
+        <section>
+          <h2>{t('settings.phone')}</h2>
+          <p className="hint">{t('settings.phoneHint')}</p>
+          <div className="row tight">
+            <button type="button" onClick={() => app.openVoice()}>{t('settings.voice')}</button>
+            <button type="button" className="quiet" onClick={() => { if (window.confirm(t('settings.unpairConfirm'))) app.forget() }}>{t('settings.unpair')}</button>
+          </div>
+        </section>
+      )}
       <section>
         <h2>{t('settings.devices')}</h2>
-        {admin ? <AdminDevices /> : <ClaimForm onDone={load} />}
-        {getToken() && <button type="button" className="link" onClick={() => { setToken(null); hive.reconnect(); load() }}>{t('settings.forget')}</button>}
+        {admin ? <AdminDevices /> : !app && <ClaimForm onDone={load} />}
+        {!app && getToken() && <button type="button" className="link" onClick={() => { setToken(null); hive.reconnect(); load() }}>{t('settings.forget')}</button>}
+        {app && !admin && <p className="hint">{t('settings.phoneRole')}</p>}
       </section>
       {admin && <Advanced />}
       {version && <p className="hint">Alveare {version}</p>}
