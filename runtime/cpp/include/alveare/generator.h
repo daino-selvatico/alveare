@@ -1,6 +1,7 @@
 #pragma once
 #include "alveare/model.h"
 #include "alveare/tokenizer.h"
+#include "alveare/spec_policy.h"
 #include <string>
 #include <functional>
 #include <mutex>
@@ -62,6 +63,10 @@ private:
     // not reentrant; serialize concurrent server requests (the NPU runs one
     // forward at a time anyway).
     std::mutex gen_mutex_;
+
+    // Measured single-token vs batched-pass costs (kept across requests): decide
+    // when batched prefill and speculative verify are worth it.
+    SpecPolicy spec_policy_;
 
     // Sampling RNG. Seeded once per generate() call (from params.seed when set,
     // else left advancing for nondeterministic output), so draws are independent
