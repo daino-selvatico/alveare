@@ -220,3 +220,55 @@ def test_no_gemm_drops_the_gemm_left_in_the_old_format(bk, monkeypatch, tmp_path
     m = _manifest(out)
     assert "gemm_64x64_b16" not in m and m["gemv_64x64"]["qblk"] == 18
     assert kf.main([str(out / "manifest.json")]) == 0
+
+
+def _weights_512(tmp_path) -> Path:
+    w = tmp_path / "weights512"
+    w.mkdir()
+    (w / "config.json").write_text(json.dumps({"model_type": "llama", "num_hidden_layers": 1}))
+    # logical (N=512, K=64): N is a multiple of 32 cores x m=16 -> v2 gemm
+    np.save(w / "blk.0.attn_q.weight_packed.npy", np.zeros((512, 40), np.uint8))
+    return w
+
+
+def test_gemm_v2_layout_is_recorded_and_old_gemm_rebuilt(bk, monkeypatch, tmp_path):
+    w, out = _weights_512(tmp_path), tmp_path / "build"
+    out.mkdir()
+    # A gemm from before v2 (8 cores, plain layout) next to a current gemv.
+    _touch(out, "gemv_512x64", bk.gemv_format())
+    _touch(out, "gemm_512x64_b16", {"qblk": 18})
+
+    _run(bk, monkeypatch, "--weights-dir", str(w), "--out", str(out))
+    assert sorted(c[0] for c in bk.compiled) == ["gemm", "gemv"]   # rebuilt as a pair
+    e = _manifest(out)["gemm_512x64_b16"]
+    assert e["layout"] == "v2" and e["m"] == 16 and e["n_cores"] == 32
+    assert kf.read_format(out, "gemm_512x64_b16") == {"qblk": 18, "layout": "v2"}
+
+    bk.compiled.clear()
+    _run(bk, monkeypatch, "--weights-dir", str(w), "--out", str(out))
+    assert bk.compiled == []
+    assert _manifest(out)["gemm_512x64_b16"]["layout"] == "v2"   # kept on reuse
+
+
+def test_small_shapes_keep_the_plain_gemm(bk, monkeypatch, tmp_path):
+    w, out = _weights(tmp_path), tmp_path / "build"
+    _run(bk, monkeypatch, "--weights-dir", str(w), "--out", str(out))
+    e = _manifest(out)["gemm_64x64_b16"]
+    assert "layout" not in e
+    assert kf.read_format(out, "gemm_64x64_b16") == {"qblk": 18}
+
+
+def test_rebuild_drops_the_stale_prj_objects(bk, monkeypatch, tmp_path):
+    # IRON skips compiling a core program whose .o is already in <name>.prj:
+    # a rebuild must not link the object left there by the previous source.
+    w, out = _weights(tmp_path), tmp_path / "build"
+    out.mkdir()
+    for name in ("gemv_64x64", "gemm_64x64_b16"):
+        _touch(out, name, None)
+        prj = out / f"{name}.prj"
+        prj.mkdir()
+        (prj / "stale_core.o").write_bytes(b"old")
+    _run(bk, monkeypatch, "--weights-dir", str(w), "--out", str(out))
+    assert sorted(c[0] for c in bk.compiled) == ["gemm", "gemv"]
+    assert not (out / "gemv_64x64.prj" / "stale_core.o").exists()
+    assert not (out / "gemm_64x64_b16.prj" / "stale_core.o").exists()

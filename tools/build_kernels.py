@@ -240,9 +240,32 @@ def gemv_format() -> dict:
     return {"qblk": gemv_qblk(), "core": "legacy" if legacy else "v4"}
 
 
-def gemm_format() -> dict:
-    """The gemm reads the gemv's resident buffers: same qblk, by construction."""
-    return {"qblk": gemv_qblk()}
+GEMM_V2_M = 16   # row tile of the 32-core v2 gemm (kernels/gemm_q/gemm_q_v2.cc)
+
+
+def gemm_layout(N: int, B: int) -> str:
+    """"v2" (32 cores, host-tiled x/y, kernels/gemm_q/gemm_q_v2.cc) when the shape
+    allows it, else "legacy" (8 cores). Override with ALVEARE_GEMM_LAYOUT=legacy."""
+    if os.environ.get("ALVEARE_GEMM_LAYOUT", "v2") == "legacy":
+        return "legacy"
+    return "v2" if (N % (32 * GEMM_V2_M) == 0 and B % 8 == 0) else "legacy"
+
+
+def gemm_format(N: int = 0, B: int = 16) -> dict:
+    """Weight format + x/y layout of the gemm this run builds for (N, B)."""
+    fmt = {"qblk": gemv_qblk()}
+    if N and gemm_layout(N, B) == "v2":
+        fmt["layout"] = "v2"
+    return fmt
+
+
+def _fresh_prj(xclbin: Path) -> None:
+    """Drop the `<name>.prj` scratch dir before an explicit-path compile.
+
+    IRON reuses any `.o` it finds there (compile_external_kernel skips the
+    compile when the object exists), so a rebuild after a kernel-source change
+    would silently link the OLD core program into the new dataflow."""
+    shutil.rmtree(xclbin.with_suffix(".prj"), ignore_errors=True)
 
 
 def compile_gemv(N: int, K: int, out: Path, build: bool) -> dict:
@@ -271,6 +294,7 @@ def compile_gemv(N: int, K: int, out: Path, build: bool) -> dict:
         print(f"Reusing {name} (built with {gemv_format()})")
     else:
         kernel_format.write_format(out, name, {})   # unknown until the compile succeeds
+        _fresh_prj(xclbin)
         gemv_q_npu.specialize(N=N, K=K, m=m, k_tile=kt).compile(
             xclbin_path=str(xclbin), inst_path=str(insts))
         kernel_format.write_format(out, name, gemv_format())
@@ -324,26 +348,33 @@ def compile_gemm(B: int, N: int, K: int, out: Path, build: bool) -> dict:
     # The batched gemm reads the SAME resident weight buffers as the gemv of its
     # shape, so it must use the same Q4 block size (the runtime refuses a mismatch).
     qblk = gemv_qblk()
-    entry = {"kind": "gemm", "B": B, "N": N, "K": K, "m": M, "k_tile": K_TILE,
-             "n_cores": n_cores_for(N), "qblk": qblk,
+    v2 = gemm_layout(N, B) == "v2"
+    m = GEMM_V2_M if v2 else M
+    entry = {"kind": "gemm", "B": B, "N": N, "K": K, "m": m, "k_tile": K_TILE,
+             "n_cores": 32 if v2 else n_cores_for(N), "qblk": qblk,
              "xclbin": xclbin.name, "insts": insts.name}
+    if v2:
+        entry["layout"] = "v2"
     if not build:
-        print(f"Reusing {name} (built with {gemm_format()})")
+        print(f"Reusing {name} (built with {gemm_format(N, B)})")
         return entry
 
     kernel_format.write_format(out, name, {})   # unknown until the compile succeeds
+    _fresh_prj(xclbin)
     with tempfile.TemporaryDirectory(prefix=f"gc_{N}x{K}_b{B}_") as tmpdir:
         env = os.environ.copy()
         env["NPU_CACHE_HOME"] = tmpdir
         env["ALVEARE_GEMM_QBLK"] = str(qblk)
+        if v2:
+            env["ALVEARE_GEMM_V2"] = "1"
         cmd = [
             sys.executable,
             str(ROOT / "kernels" / "gemm_q" / "gemm_q.py"),
             "-N", str(N),
             "-K", str(K),
             "-B", str(B),
-            "-m", "32",
-            "-k", "256",
+            "-m", str(m),
+            "-k", str(K_TILE),
             "--xclbin-path", str(xclbin),
             "--insts-path", str(insts),
         ]
@@ -363,7 +394,7 @@ def compile_gemm(B: int, N: int, K: int, out: Path, build: bool) -> dict:
                 f"Stderr:\n{res.stderr}"
             )
 
-    kernel_format.write_format(out, name, gemm_format())
+    kernel_format.write_format(out, name, gemm_format(N, B))
     return entry
 
 
@@ -458,7 +489,7 @@ def main():
     with_gemm = not args.no_gemm
     for N, K in gemv_shapes:
         build = kernel_format.plan_pair(args.out, N, K, args.max_batch, gemv_format(),
-                                        gemm_format(), args.force, with_gemm)
+                                        gemm_format(N, args.max_batch), args.force, with_gemm)
         what = "gemv+gemm" if with_gemm else "gemv"
         print(f"{'Compiling' if build else 'Checking'} {what} {N}x{K} ...")
         entry = compile_gemv(N, K, args.out, build=build)

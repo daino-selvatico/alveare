@@ -170,24 +170,38 @@ int main(int argc, char** argv) {
             t0 = clk::now();
             for (int i = 0; i < IT; ++i) dev->run_gemm(B, N, K, wg, xb.data(), yb.data());
             double gemm_ms = ms(t0, clk::now(), IT);
+            std::cout << "TIMING gemv(" << N << "x" << K << ")=" << gemv_ms
+                      << " ms, gemm B=" << B << " resident=" << gemm_ms << " ms\n" << std::flush;
 
-            // Correctness: xb rows all equal x, so every gemm output row must
-            // match the gemv output. Print per-row maxdiff + sample values.
-            std::cout << "GEMV y[0..5]: ";
-            for (int i = 0; i < 6; ++i) std::cout << y_gemv[i].to_float() << " ";
-            std::cout << "\n";
-            for (int r : {0, 1, 8, 15}) {
-                float dr = 0.0f;
-                for (int i = 0; i < N; ++i)
-                    dr = std::max(dr, std::fabs(yb[size_t(r) * N + i].to_float() - y_gemv[i].to_float()));
-                std::cout << "GEMM(resident) row" << r << " maxdiff=" << dr << "  y[0..5]: ";
-                for (int i = 0; i < 6; ++i) std::cout << yb[size_t(r) * N + i].to_float() << " ";
-                std::cout << "\n" << std::flush;
+            // Correctness: every row of xb is different, so a wrong row/column
+            // order in the batched layout shows up. Row r of the gemm must match
+            // a gemv on row r of xb.
+            uint32_t seed = 12345;
+            for (auto& v : xb) {
+                seed = seed * 1664525u + 1013904223u;
+                v = bf16(((seed >> 8) & 0xFFFF) / 65536.0f * 0.2f - 0.1f);
             }
+            dev->run_gemm(B, N, K, wg, xb.data(), yb.data());
+            float worst = 0.0f;
+            for (int r = 0; r < B; ++r) {
+                dev->run_gemv(N, K, wg, xb.data() + size_t(r) * K, y_gemv.data());
+                float dr = 0.0f, ymax = 0.0f;
+                for (int i = 0; i < N; ++i) {
+                    ymax = std::max(ymax, std::fabs(y_gemv[i].to_float()));
+                    dr = std::max(dr, std::fabs(yb[size_t(r) * N + i].to_float() - y_gemv[i].to_float()));
+                }
+                worst = std::max(worst, dr / std::max(ymax, 1e-6f));
+                if (r == 0 || r == 7 || r == 8 || r == 15)
+                    std::cout << "GEMM(resident) row" << r << " maxdiff=" << dr
+                              << " (max|y|=" << ymax << ")\n";
+            }
+            std::cout << "GEMM(resident) worst relative diff over " << B
+                      << " distinct rows: " << worst << "\n" << std::flush;
+            dev->run_gemv(N, K, wg, xb.data(), y_gemv.data());   // row 0 for the streamed check
             // Streamed variant: fresh weight upload (like the standalone verify).
             std::vector<bf16> ybs(static_cast<size_t>(B) * N);
             dev->run_gemm_streamed(B, N, K, gate.data(), gate.size(), xb.data(), ybs.data());
-            for (int r : {0, 8, 15}) {
+            for (int r : {0}) {
                 float dr = 0.0f;
                 for (int i = 0; i < N; ++i)
                     dr = std::max(dr, std::fabs(ybs[size_t(r) * N + i].to_float() - y_gemv[i].to_float()));
