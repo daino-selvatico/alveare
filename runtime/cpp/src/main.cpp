@@ -78,6 +78,50 @@ int main(int argc, char** argv) {
         // that ALTERNATE between two resident shapes. If alternating is much
         // slower, per-launch cost is dominated by kernel context switching (the
         // decode attention gemvs cycle Q/K/V/O shapes every call).
+        // Determinism probe (NPU, ONESHAPE models): the same gemv tiles on the
+        // same x must give bit-identical outputs on every call. Exit code 1 if
+        // any call differs. ALVEARE_TEST_DET_IT sets the iterations (default 200).
+        if (std::getenv("ALVEARE_TEST_DET")) {
+            const auto& L0 = mw.layers[0];
+            const int TN = L0.os_n, TK = L0.os_k;
+            const auto& tiles = L0.os_gateup;
+            const int T = int(tiles.size());
+            if (T == 0 || TN <= 0 || TK <= 0) {
+                std::cerr << "ALVEARE_TEST_DET: layer 0 has no oneshape tiles\n";
+                return 2;
+            }
+            const char* it_env = std::getenv("ALVEARE_TEST_DET_IT");
+            const int IT = it_env ? std::atoi(it_env) : 200;
+            std::vector<bf16> x(TK, bf16(0.0f));
+            uint32_t seed = 7;
+            for (int i = 0; i < std::min(TK, config.hidden_size); ++i) {
+                seed = seed * 1664525u + 1013904223u;
+                x[i] = bf16(((seed >> 8) & 0xFFFF) / 65536.0f * 2.0f - 1.0f);
+            }
+            std::vector<uint16_t> ref(size_t(T) * TN), y(size_t(T) * TN);
+            int total_bad = 0;
+            auto probe = [&](const char* name, auto&& call) {
+                call(ref.data());
+                std::vector<int> bad(T, 0);
+                for (int it = 0; it < IT; ++it) {
+                    call(y.data());
+                    for (int t = 0; t < T; ++t)
+                        if (std::memcmp(&y[size_t(t) * TN], &ref[size_t(t) * TN], size_t(TN) * 2) != 0)
+                            ++bad[t];
+                }
+                std::cout << "DET " << name << " (" << IT << " iterations) differing calls per tile:";
+                for (int t = 0; t < T; ++t) { std::cout << " " << bad[t]; total_bad += bad[t]; }
+                std::cout << "\n" << std::flush;
+            };
+            probe("one at a time", [&](uint16_t* out) {
+                for (int t = 0; t < T; ++t)
+                    dev->run_gemv(TN, TK, tiles[t], x.data(), out + size_t(t) * TN);
+            });
+            probe("batch", [&](uint16_t* out) { dev->run_gemv_batch(TN, TK, tiles, x.data(), out); });
+            std::cout << (total_bad ? "DET FAIL\n" : "DET OK\n") << std::flush;
+            return total_bad ? 1 : 0;
+        }
+
         if (std::getenv("ALVEARE_TEST_LAUNCH")) {
             using clk = std::chrono::steady_clock;
             const int IT = 200;
