@@ -394,6 +394,8 @@ prompt-lookup n-gram drafter is already done and unit-tested).
 for X's shapes only; running it against a different model clobbers the manifest
 (and `kernels/build/` is gitignored, so git won't flag it). Recover by rebuilding
 a superset `manifest.json` from the on-disk xclbins — no recompile needed.
+(Since 2026-12: recovered gemv/gemm entries take their `qblk` from the
+`.format.json` sidecars, and gemv/gemm are rebuilt as a pair — see `docs/kernels.md`.)
 
 ## mmul GEMM kernel: 1.57× faster (56 → 88 GMAC/s), 2026-07-24
 

@@ -20,7 +20,15 @@ Run on a machine with the mlir-aie / IRON toolchain and the NPU present:
 Output:
     kernels/build/<name>_<N>x<K>[_bB].xclbin
     kernels/build/<name>_<N>x<K>[_bB].insts
+    kernels/build/<name>_<N>x<K>[_bB].format.json (gemv/gemm: weight format it was built with)
     kernels/build/manifest.json (merges all compiled & existing kernels)
+
+gemv and gemm share the resident weight buffers, so they are always compiled
+TOGETHER with the same Q4 block size (see tools/kernel_format.py). A pair is
+reused only if both artifacts exist and were built with the current format;
+otherwise both are recompiled. The manifest is written only if the format check
+passes. Check an existing build without the toolchain:
+    python tools/kernel_format.py kernels/build/manifest.json
 """
 import argparse
 import json
@@ -40,6 +48,7 @@ from kernels.gemv_q.gemv_q import gemv_q_npu
 from kernels.gemm_q.gemm_q import gemm_q_npu
 
 from kernels.ffn_fused.ffn_fused import ffn_fused_npu
+import kernel_format  # tools/, the script's own directory (no NPU imports)
 
 M = 32          # kernel row tile (fixed in the IRON designs)
 K_TILE = 256    # kernel K tile (fixed in the IRON designs)
@@ -225,7 +234,19 @@ def gemv_qblk() -> int:
     return int(os.environ.get("ALVEARE_GEMV_QBLK", "18"))
 
 
-def compile_gemv(N: int, K: int, out: Path, force: bool = False) -> dict:
+def gemv_format() -> dict:
+    """Weight format of the gemv kernels this run builds (recorded per artifact)."""
+    legacy = os.environ.get("ALVEARE_GEMV_SRC", "gemv_q_v4.cc") != "gemv_q_v4.cc"
+    return {"qblk": gemv_qblk(), "core": "legacy" if legacy else "v4"}
+
+
+def gemm_format() -> dict:
+    """The gemm reads the gemv's resident buffers: same qblk, by construction."""
+    return {"qblk": gemv_qblk()}
+
+
+def compile_gemv(N: int, K: int, out: Path, build: bool) -> dict:
+    """Entry for gemv (N, K); compiles it when `build` (decided per gemv/gemm pair)."""
     name = f"gemv_{N}x{K}"
     xclbin = out / f"{name}.xclbin"
     insts = out / f"{name}.insts"
@@ -246,11 +267,13 @@ def compile_gemv(N: int, K: int, out: Path, force: bool = False) -> dict:
                  and os.environ.get("ALVEARE_GEMV_RUNTIME_N", "1") == "1")
     if runtime_n:
         os.environ["ALVEARE_GEMV_RUNTIME_N"] = "1"
-    if not force and xclbin.exists() and insts.exists():
-        print(f"Skipping compile of {name} ({xclbin.name} exists)")
+    if not build:
+        print(f"Reusing {name} (built with {gemv_format()})")
     else:
+        kernel_format.write_format(out, name, {})   # unknown until the compile succeeds
         gemv_q_npu.specialize(N=N, K=K, m=m, k_tile=kt).compile(
             xclbin_path=str(xclbin), inst_path=str(insts))
+        kernel_format.write_format(out, name, gemv_format())
     if runtime_n:
         _share_gemv_context(entry, xclbin, out, f"gemv_ctx_k{K}_m{m}_kt{kt}_q{qblk}.xclbin")
     return entry
@@ -293,7 +316,8 @@ def _share_gemv_context(entry: dict, xclbin: Path, out: Path, canon_name: str) -
         print(f"[runtime-N] {xclbin.name}: device config differs from {canon_name}; not shared")
 
 
-def compile_gemm(B: int, N: int, K: int, out: Path, force: bool = False) -> dict:
+def compile_gemm(B: int, N: int, K: int, out: Path, build: bool) -> dict:
+    """Entry for gemm (B, N, K); compiled together with its gemv (same `build`)."""
     name = f"gemm_{N}x{K}_b{B}"
     xclbin = out / f"{name}.xclbin"
     insts = out / f"{name}.insts"
@@ -303,10 +327,11 @@ def compile_gemm(B: int, N: int, K: int, out: Path, force: bool = False) -> dict
     entry = {"kind": "gemm", "B": B, "N": N, "K": K, "m": M, "k_tile": K_TILE,
              "n_cores": n_cores_for(N), "qblk": qblk,
              "xclbin": xclbin.name, "insts": insts.name}
-    if not force and xclbin.exists() and insts.exists():
-        print(f"Skipping compile of {name} ({xclbin.name} exists)")
+    if not build:
+        print(f"Reusing {name} (built with {gemm_format()})")
         return entry
 
+    kernel_format.write_format(out, name, {})   # unknown until the compile succeeds
     with tempfile.TemporaryDirectory(prefix=f"gc_{N}x{K}_b{B}_") as tmpdir:
         env = os.environ.copy()
         env["NPU_CACHE_HOME"] = tmpdir
@@ -338,6 +363,7 @@ def compile_gemm(B: int, N: int, K: int, out: Path, force: bool = False) -> dict
                 f"Stderr:\n{res.stderr}"
             )
 
+    kernel_format.write_format(out, name, gemm_format())
     return entry
 
 
@@ -371,9 +397,12 @@ def main():
     ap.add_argument("--weights-dir", required=True, type=Path)
     ap.add_argument("--out", type=Path, default=ROOT / "kernels" / "build")
     ap.add_argument("--max-batch", type=int, default=16, help="prefill GEMM batch B")
-    ap.add_argument("--no-gemm", action="store_true", help="skip prefill GEMM shapes")
+    ap.add_argument("--no-gemm", action="store_true",
+                    help="skip prefill GEMM shapes (gemm left in another weight format is "
+                         "dropped from the manifest)")
     ap.add_argument("--device", type=str, default="npu", choices=["npu", "cpu"], help="target hardware device (default: npu)")
-    ap.add_argument("--force", action="store_true", help="recompile xclbin even if present")
+    ap.add_argument("--force", action="store_true",
+                    help="recompile every kernel even if present (gemv and gemm always together)")
     args = ap.parse_args()
 
     # Initialize the IRON NPU device context for npu2
@@ -421,14 +450,21 @@ def main():
             if k_key not in kernel_map:
                 kernel_map[k_key] = parsed
 
-    # 3. Compile or reuse shapes for the current model
+    # Recovered entries must describe the artifacts as they were compiled.
+    kernel_format.apply_recorded_formats(list(kernel_map.values()), args.out)
+
+    # 3. Compile or reuse shapes for the current model. gemv and gemm of a shape
+    # read the same weight buffers: one decision for the pair, never one alone.
+    with_gemm = not args.no_gemm
     for N, K in gemv_shapes:
-        print(f"Checking/compiling gemv {N}x{K} ...")
-        entry = compile_gemv(N, K, args.out, force=args.force)
+        build = kernel_format.plan_pair(args.out, N, K, args.max_batch, gemv_format(),
+                                        gemm_format(), args.force, with_gemm)
+        what = "gemv+gemm" if with_gemm else "gemv"
+        print(f"{'Compiling' if build else 'Checking'} {what} {N}x{K} ...")
+        entry = compile_gemv(N, K, args.out, build=build)
         kernel_map[kernel_key(entry)] = entry
-        if not args.no_gemm:
-            print(f"Checking/compiling gemm {N}x{K} b{args.max_batch} ...")
-            entry_gemm = compile_gemm(args.max_batch, N, K, args.out, force=args.force)
+        if with_gemm:
+            entry_gemm = compile_gemm(args.max_batch, N, K, args.out, build=build)
             kernel_map[kernel_key(entry_gemm)] = entry_gemm
             
     for H, I in ffn_shapes:
@@ -439,6 +475,10 @@ def main():
     sorted_entries = sorted(kernel_map.values(), key=lambda e: (
         e.get("kind", ""), e.get("N", e.get("H", 0)), e.get("K", e.get("I", 0)), e.get("B", 0)
     ))
+    if args.no_gemm:
+        for name in kernel_format.drop_unpaired_gemm(sorted_entries):
+            print(f"Dropped {name} from the manifest: built for another weight format "
+                  f"than its gemv (rebuild without --no-gemm to restore it)")
 
     manifest = {
         "model_type": cfg.get("model_type"),
@@ -448,6 +488,14 @@ def main():
         "opcode": 3,
         "kernels": sorted_entries,
     }
+    errors = kernel_format.check_manifest(manifest, args.out)
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        print(f"\n{manifest_path} NOT written: gemv and gemm must share one weight format. "
+              "Rebuild with --force (gemv and gemm of a shape are rebuilt together).",
+              file=sys.stderr)
+        sys.exit(1)
     manifest_path.write_text(json.dumps(manifest, indent=2))
     print(f"\nWrote {manifest_path} with {len(sorted_entries)} total kernels (superset).")
 
