@@ -14,3 +14,4 @@ tests/test_sandbox_tools.py
 tests/test_slots.py
 tests/test_worker_operaio.py
 tests/test_ws_audio.py
+tests/test_log_redaction.py

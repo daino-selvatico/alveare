@@ -161,6 +161,8 @@ if __name__ == "__main__":
     if use_ssl and port == 8080 and "ALVEARE_CONTROL_PORT" not in os.environ:
         port = args.ssl_port
 
+    from runtime.py.server import logs as _logs
+    _logs.install()
     RUNTIME_INFO.update(scheme="https" if (use_ssl and cert_file) else "http", port=port, cert_file=cert_file)
     print(f"[Alveare Control Server] Autenticazione: modalità {get_auth_mode()}")
     if use_ssl and cert_file and key_file:
