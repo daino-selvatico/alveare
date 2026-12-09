@@ -352,7 +352,11 @@ GenerationStats Generator::generate(
     // Batched (B=16 GEMM) prefill uses the resident ONESHAPE GEMM tiles (zero weight streaming)
     // and achieves 4.35x faster prompt prefill (~60-96ms/tok vs ~350-420ms/tok).
     // Enabled by default for all Gemma-4 models when prefill length >= 4 tokens.
-    bool use_batched = cfg.is_gemma4() && (prefill_count - reuse >= 4) && (std::getenv("ALVEARE_NO_BATCH_PREFILL") == nullptr);
+    // A chunk goes batched only when the measured costs say it pays off (see
+    // SpecPolicy): with a slow GEMM a 1-row tail chunk cost ~1.8 s batched vs
+    // ~0.17 s as a single-token forward.
+    bool use_batched = cfg.is_gemma4() && spec_policy_.batch_prefill(prefill_count - reuse) &&
+                       (std::getenv("ALVEARE_NO_BATCH_PREFILL") == nullptr);
     if (use_batched) {
         const int PB = 16;
         std::vector<bf16> xb(static_cast<size_t>(PB) * hidden_size, bf16(0.0f));
@@ -364,6 +368,14 @@ GenerationStats Generator::generate(
         }
         for (int start = reuse; start < prefill_count; start += PB) {
             int nrows = std::min(PB, prefill_count - start);
+            if (!spec_policy_.batch_prefill(nrows)) {
+                for (int pos = start; pos < start + nrows; ++pos)
+                    forward(input_tokens[pos], pos, false);
+                tag() << "  prefill chunk " << (start / PB + 1) << " ["
+                      << start << ".." << (start + nrows - 1) << "] done (token by token)\n" << std::flush;
+                continue;
+            }
+            auto t0_chunk = clock::now();
             std::fill(xb.begin(), xb.end(), bf16(0.0f));
             for (int b = 0; b < nrows; ++b) {
                 int pos = start + b;
@@ -387,6 +399,7 @@ GenerationStats Generator::generate(
                 model_.run_layer_batch(xb.data(), nrows, start, l, ob.data(), ple_ptr);
                 std::swap(xb, ob);
             }
+            spec_policy_.observe_batch(std::chrono::duration<double, std::milli>(clock::now() - t0_chunk).count());
             tag() << "  prefill chunk " << (start / PB + 1) << " ["
                   << start << ".." << (start + nrows - 1) << "] done\n" << std::flush;
         }
@@ -497,6 +510,11 @@ GenerationStats Generator::generate(
         };
 
         int consecutive_misses = 0;
+        ShadowDraft shadow;
+        auto feed_shadow = [&](int t) {
+            int acc = shadow.feed(t);
+            if (acc >= 0) spec_policy_.observe_accept(acc);
+        };
         while (generated < params.max_tokens) {
             auto t0_step = clock::now();
             std::vector<int> draft;
@@ -514,6 +532,15 @@ GenerationStats Generator::generate(
                 consecutive_misses = 0;
             }
             int nd = static_cast<int>(draft.size());
+            // Verify only if the expected accepted tokens are worth one batched
+            // pass; otherwise decode one token and track the draft in the shadow.
+            if (nd > 0 && !spec_policy_.verify(nd)) {
+                if (!shadow.active()) shadow.start(draft);
+                draft.clear();
+                nd = 0;
+            } else if (nd > 0) {
+                shadow = ShadowDraft();
+            }
 
             if (nd == 0) {
                 // Fallback: normal single-token decode (fused FFN, zero B=16 penalty).
@@ -521,6 +548,8 @@ GenerationStats Generator::generate(
                 if (pos >= num_prompt_tokens) cached_tokens_.push_back(current_token);
                 int t = sample(logits_, params);
                 double ms = std::chrono::duration<double, std::milli>(clock::now() - t0_step).count();
+                spec_policy_.observe_single(ms);
+                feed_shadow(t);
                 tag() << "spec " << ++step << ": draft=0 fallback -> 1 tok in "
                       << std::fixed << std::setprecision(1) << ms << "ms (id=" << t << ")\n" << std::flush;
                 current_token = t; ++pos;
@@ -573,6 +602,8 @@ GenerationStats Generator::generate(
                 consecutive_misses = 0;
             }
             double ms = std::chrono::duration<double, std::milli>(clock::now() - t0_step).count();
+            spec_policy_.observe_batch(ms);
+            spec_policy_.observe_accept(accept);
             tag() << "spec " << ++step << ": draft=" << nd << " accepted=" << accept
                   << " -> " << (accept + 1) << " tok in " << std::fixed << std::setprecision(1) << ms
                   << "ms (" << std::setprecision(1) << (ms / (accept + 1)) << "ms/tok)\n" << std::flush;
