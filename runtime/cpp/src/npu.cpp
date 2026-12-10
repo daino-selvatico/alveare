@@ -785,24 +785,31 @@ bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
     auto wave_n = [&](size_t k) { return std::min(wave, plan.size() - k * wave); };
     auto slot = [&](size_t k, size_t q) { return (k % 2) * wave + q; };
     // x: [kt][xsplit][nrb][k_call/8][2][8 k][8 b], rows past the job's end are 0.
+    // One parallel region per wave over (launch, part): the 64-row launches of
+    // a MoE prefill carry ~16 real rows each, so per-launch regions were mostly
+    // fork/join overhead.
+    const int nparts = kt * xsplit * nrb;
+    const bool guard = output_guard_on();
     auto prep = [&](size_t k) {
         auto t0 = std::chrono::steady_clock::now();
         const size_t w0 = k * wave, nw = wave_n(k);
-        for (size_t q = 0; q < nw; ++q) {
-            const Run& p = plan[w0 + q];
-            const GemmJob& j = jobs[p.job];
-            uint16_t* xd = lk.x_bos[slot(k, q)].map<uint16_t*>();
-            const uint16_t* xs = static_cast<const uint16_t*>(j.x) + size_t(p.row0) * K;
-            const float* xf = static_cast<const float*>(j.x) + size_t(p.row0) * K;
-            const bool f32 = j.f32;
-            const int nkk = k_call / 8;
-            // One 8 x 8 (8 rows, 8 k) block at a time: 8 short contiguous reads,
-            // one contiguous 64-element write.
-            #pragma omp parallel for num_threads(hthreads) schedule(static)
-            for (int part = 0; part < kt * xsplit * nrb; ++part) {
+        #pragma omp parallel num_threads(hthreads)
+        {
+            #pragma omp for schedule(static)
+            for (long idx = 0; idx < long(nw) * nparts; ++idx) {
+                const size_t q = size_t(idx / nparts);
+                const int part = int(idx % nparts);
+                const Run& p = plan[w0 + q];
+                const GemmJob& j = jobs[p.job];
+                uint16_t* xd = lk.x_bos[slot(k, q)].map<uint16_t*>();
+                const uint16_t* xs = static_cast<const uint16_t*>(j.x) + size_t(p.row0) * K;
+                const float* xf = static_cast<const float*>(j.x) + size_t(p.row0) * K;
+                const bool f32 = j.f32;
+                const int nkk = k_call / 8;
                 const int rb = part % nrb, ch = part / nrb;          // ch = c * xsplit + h
                 const int k0 = ch * k_call;
                 uint16_t* d = xd + size_t(part) * 16 * k_call;
+                if (rb * 16 >= p.nrows) { std::memset(d, 0, size_t(16) * k_call * 2); continue; }
                 for (int bb = 0; bb < 2; ++bb) {
                     const uint16_t* src[8];
                     const float* srcf[8];
@@ -834,8 +841,15 @@ bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
                     }
                 }
             }
+            if (guard) {
+                #pragma omp for schedule(static)
+                for (long q = 0; q < long(nw); ++q)
+                    std::memset(lk.y_bos[slot(k, size_t(q))].map<void*>(), 0xFF, out_bytes);
+            }
+        }
+        for (size_t q = 0; q < nw; ++q) {
             lk.x_bos[slot(k, q)].sync(XCL_BO_SYNC_BO_TO_DEVICE, in_bytes, 0);
-            arm_output(lk.y_bos[slot(k, q)], out_bytes);
+            if (guard) lk.y_bos[slot(k, q)].sync(XCL_BO_SYNC_BO_TO_DEVICE, out_bytes, 0);
         }
         g_gp_prep += msd(std::chrono::steady_clock::now() - t0).count();
     };
@@ -853,47 +867,64 @@ bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
         g_gp_dev += msd(std::chrono::steady_clock::now() - t0).count();
     };
     // y: [col][tile][nrb][4 cores][m/8][2][8 n][8 b] bf16 -> the job's rows.
-    auto post = [&](size_t k) {
-        auto t0 = std::chrono::steady_clock::now();
-        const size_t w0 = k * wave, nw = wave_n(k);
-        for (size_t q = 0; q < nw; ++q) {
-            const Run& p = plan[w0 + q];
-            const GemmJob& j = jobs[p.job];
-            xrt::bo& yb = lk.y_bos[slot(k, q)];
-            collect_output(yb, out_bytes, 2, "gemm ws");
-            const uint16_t* yp = yb.map<const uint16_t*>();
-            uint16_t* dst = static_cast<uint16_t*>(j.y) + size_t(p.row0) * N;
-            float* dstf = static_cast<float*>(j.y) + size_t(p.row0) * N;
-            const bool f32 = j.f32;
-            const float* bias = j.bias;
-            const int ntile = 8 * tpc;   // (col, tile) pairs: 4m rows of N each
-            #pragma omp parallel for num_threads(hthreads) schedule(static)
-            for (int ct = 0; ct < ntile; ++ct) {
-                for (int rb = 0; rb < nrb; ++rb) {
-                    const uint16_t* yt = yp + (size_t(ct) * nrb + rb) * 4 * m * 16;
-                    for (int r = 0; r < 4; ++r)
-                        for (int mi = 0; mi < m / 8; ++mi)
-                            for (int bb = 0; bb < 2; ++bb) {
-                                const uint16_t* t8 = yt + ((r * (m / 8) + mi) * 2 + bb) * 64;   // [8 n][8 b]
-                                const int n0 = (ct * 4 + r) * m + mi * 8;
-                                if (n0 >= N) continue;
-                                const int nn = std::min(8, N - n0);
-                                for (int bl = 0; bl < 8; ++bl) {
-                                    const int row = rb * 16 + bb * 8 + bl;
-                                    if (row >= p.nrows) break;
-                                    if (f32) {
-                                        float* dr = dstf + size_t(row) * N + n0;
-                                        for (int nl = 0; nl < nn; ++nl)
-                                            dr[nl] = bf16_to_f32(t8[nl * 8 + bl]) + (bias ? bias[n0 + nl] : 0.f);
-                                    } else {
-                                        uint16_t* dr = dst + size_t(row) * N + n0;   // 8 contiguous n
-                                        for (int nl = 0; nl < nn; ++nl) dr[nl] = t8[nl * 8 + bl];
-                                    }
+    const int ntile = 8 * tpc;   // (col, tile) pairs: 4m rows of N each
+    auto untile = [&](size_t k, size_t q, int ct) -> bool {   // true: a sentinel was read
+        const Run& p = plan[k * wave + q];
+        const GemmJob& j = jobs[p.job];
+        const uint16_t* yp = lk.y_bos[slot(k, q)].map<const uint16_t*>();
+        uint16_t* dst = static_cast<uint16_t*>(j.y) + size_t(p.row0) * N;
+        float* dstf = static_cast<float*>(j.y) + size_t(p.row0) * N;
+        const bool f32 = j.f32;
+        const float* bias = j.bias;
+        uint16_t miss = 0;
+        for (int rb = 0; rb < nrb && rb * 16 < p.nrows; ++rb) {
+            const uint16_t* yt = yp + (size_t(ct) * nrb + rb) * 4 * m * 16;
+            for (int r = 0; r < 4; ++r)
+                for (int mi = 0; mi < m / 8; ++mi)
+                    for (int bb = 0; bb < 2; ++bb) {
+                        const uint16_t* t8 = yt + ((r * (m / 8) + mi) * 2 + bb) * 64;   // [8 n][8 b]
+                        const int n0 = (ct * 4 + r) * m + mi * 8;
+                        if (n0 >= N) continue;
+                        const int nn = std::min(8, N - n0);
+                        for (int bl = 0; bl < 8; ++bl) {
+                            const int row = rb * 16 + bb * 8 + bl;
+                            if (row >= p.nrows) break;
+                            if (f32) {
+                                float* dr = dstf + size_t(row) * N + n0;
+                                for (int nl = 0; nl < nn; ++nl) {
+                                    const uint16_t v = t8[nl * 8 + bl];
+                                    miss |= uint16_t(v == 0xFFFF);
+                                    dr[nl] = bf16_to_f32(v) + (bias ? bias[n0 + nl] : 0.f);
+                                }
+                            } else {
+                                uint16_t* dr = dst + size_t(row) * N + n0;   // 8 contiguous n
+                                for (int nl = 0; nl < nn; ++nl) {
+                                    const uint16_t v = t8[nl * 8 + bl];
+                                    miss |= uint16_t(v == 0xFFFF);
+                                    dr[nl] = v;
                                 }
                             }
-                }
-            }
+                        }
+                    }
         }
+        return miss != 0;
+    };
+    auto post = [&](size_t k) {
+        auto t0 = std::chrono::steady_clock::now();
+        const size_t nw = wave_n(k);
+        for (size_t q = 0; q < nw; ++q) lk.y_bos[slot(k, q)].sync(XCL_BO_SYNC_BO_FROM_DEVICE, out_bytes, 0);
+        // The guard's sentinel (0xFFFF, a NaN no kernel writes) is checked on the
+        // values actually used; a launch that still has one takes the slow path.
+        std::vector<unsigned char> late(nw, 0);
+        #pragma omp parallel for num_threads(hthreads) schedule(static)
+        for (long idx = 0; idx < long(nw) * ntile; ++idx)
+            if (untile(k, size_t(idx / ntile), int(idx % ntile))) late[size_t(idx / ntile)] = 1;
+        if (guard)
+            for (size_t q = 0; q < nw; ++q)
+                if (late[q]) {
+                    collect_output(lk.y_bos[slot(k, q)], out_bytes, 2, "gemm ws");
+                    for (int ct = 0; ct < ntile; ++ct) untile(k, q, ct);
+                }
         g_gp_post += msd(std::chrono::steady_clock::now() - t0).count();
     };
     prep(0);
