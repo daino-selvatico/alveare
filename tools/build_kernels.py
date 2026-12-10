@@ -398,6 +398,36 @@ def compile_gemv_flex(N: int, K: int, out: Path, build: bool) -> dict:
     return entry
 
 
+FLEX_GEMM_B = 16   # rows per flex gemm run (prefill); the runtime pads a job's rows to it
+
+
+def compile_gemm_flex(N: int, K: int, out: Path, build: bool) -> dict:
+    """Prefill twin of compile_gemv_flex: the 32-core v2 gemm in flex mode
+    (kernels/gemm_q/gemm_q.py, ALVEARE_GEMM_FLEX) on the same padded flex weights."""
+    name = f"gemmflex_{N}x{K}_b{FLEX_GEMM_B}"
+    xclbin = out / f"{name}.xclbin"
+    insts = out / f"{name}.insts"
+    canon_name = f"gemm_flex_m{FLEX_M}_b{FLEX_GEMM_B}_kt{FLEX_K_TILE}_q18.xclbin"
+    entry = {"kind": "gemm", "B": FLEX_GEMM_B, "N": N, "K": K, "m": FLEX_M, "k_tile": FLEX_K_TILE,
+             "n_cores": 32, "qblk": 18, "layout": "v2", "flex": True,
+             "xclbin": xclbin.name, "insts": insts.name}
+    env = dict(ALVEARE_GEMM_FLEX="1", ALVEARE_GEMM_V2="1", ALVEARE_GEMM_QBLK="18")
+    os.environ.update(env)
+    try:
+        if build:
+            _fresh_prj(xclbin)
+            gemm_q_npu.specialize(B=FLEX_GEMM_B, N=N, K=K, m=FLEX_M, k_tile=FLEX_K_TILE).compile(
+                xclbin_path=str(xclbin), inst_path=str(insts))
+        _share_gemv_context(entry, xclbin, out, canon_name)
+    finally:
+        for k in env:
+            os.environ.pop(k, None)
+    if entry["xclbin"] == xclbin.name:
+        raise SystemExit(f"{name}: device config differs from the shared flex gemm xclbin")
+    xclbin.unlink(missing_ok=True)
+    return entry
+
+
 def build_moe(cfg: dict, args) -> None:
     shapes = moe_flex_shapes(cfg)
     print(f"MoE model: {len(shapes)} flex gemv shapes (m={FLEX_M}, k_tile={FLEX_K_TILE}), one context")
@@ -408,10 +438,18 @@ def build_moe(cfg: dict, args) -> None:
         build = args.force or not insts.exists() or not canon.exists()
         print(f"{'Compiling' if build else 'Reusing'} flex gemv {N}x{K} ...")
         entries.append(compile_gemv_flex(N, K, args.out, build))
+    for N, K in shapes:
+        if N == flex_pad(FLEX_LM_HEAD_N, K)[0]:
+            continue   # the LM head runs once per prompt (last row): gemv only
+        insts = args.out / f"gemmflex_{N}x{K}_b{FLEX_GEMM_B}.insts"
+        canon = args.out / f"gemm_flex_m{FLEX_M}_b{FLEX_GEMM_B}_kt{FLEX_K_TILE}_q18.xclbin"
+        build = args.force or not insts.exists() or not canon.exists()
+        print(f"{'Compiling' if build else 'Reusing'} flex gemm {N}x{K} ...")
+        entries.append(compile_gemm_flex(N, K, args.out, build))
     manifest = {"model_type": cfg.get("model_type"), "num_hidden_layers": cfg["num_hidden_layers"],
                 "kernel_name": "MLIR_AIE", "opcode": 3, "kernels": entries}
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    print(f"\nWrote {args.out / 'manifest.json'} with {len(entries)} flex gemv kernels.")
+    print(f"\nWrote {args.out / 'manifest.json'} with {len(entries)} flex kernels (gemv + gemm).")
 
 
 def compile_gemm(B: int, N: int, K: int, out: Path, build: bool) -> dict:

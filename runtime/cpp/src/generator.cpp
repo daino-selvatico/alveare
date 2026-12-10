@@ -358,7 +358,13 @@ GenerationStats Generator::generate(
     bool use_batched = cfg.is_gemma4() && spec_policy_.batch_prefill(prefill_count - reuse) &&
                        (std::getenv("ALVEARE_NO_BATCH_PREFILL") == nullptr);
     if (use_batched) {
-        const int PB = 16;
+        // MoE: big chunks, so every expert gets enough rows for its gemm (the
+        // tokens of a chunk are grouped by expert). ALVEARE_MOE_PREFILL_CHUNK.
+        static const int moe_chunk = [] {
+            const char* e = std::getenv("ALVEARE_MOE_PREFILL_CHUNK");
+            return e ? std::max(16, std::atoi(e)) : 256;
+        }();
+        const int PB = cfg.is_moe() ? moe_chunk : 16;
         std::vector<bf16> xb(static_cast<size_t>(PB) * hidden_size, bf16(0.0f));
         std::vector<bf16> ob(static_cast<size_t>(PB) * hidden_size, bf16(0.0f));
         std::vector<float> batch_ple;

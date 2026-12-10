@@ -579,6 +579,13 @@ static inline void bf16_axpy_avx2(float alpha, const bf16* v, float* out, int n)
 #endif
 
 void Model::run_attention_host(const bf16* q_rope, int pos, int layer, bf16* out) {
+    run_attention_host(q_rope, pos, layer, out, scratch_.scores_buf.data(), scratch_.out_f.data());
+}
+
+// Thread-safe form: the caller owns the score (>= pos+1 floats) and per-head
+// accumulator (>= head_dim floats) buffers.
+void Model::run_attention_host(const bf16* q_rope, int pos, int layer, bf16* out,
+                               float* scores_buf, float* out_f) {
     int num_heads = config_.num_attention_heads;
     int num_kv_heads = config_.num_key_value_heads;
     int dim = config_.head_dim;
@@ -612,9 +619,6 @@ void Model::run_attention_host(const bf16* q_rope, int pos, int layer, bf16* out
         bool is_sliding = ((layer + 1) % config_.sliding_pattern_period != 0);
         target_layer = is_sliding ? (n_kv_start - 2) : (n_kv_start - 1);
     }
-
-    float* scores_buf = scratch_.scores_buf.data();
-    float* out_f = scratch_.out_f.data();
 
     for (int h = 0; h < num_heads; ++h) {
         int kv_h = h / group_ratio;
@@ -1065,7 +1069,9 @@ void Model::run_layer(const bf16* x_bf16, int pos, int layer, bf16* out_bf16, co
 void Model::run_layer_batch(const bf16* x_batch, int nrows, int pos_start,
                             int layer, bf16* out_batch, const float* inp_per_layer) {
     if (config_.is_moe()) {
-        // MoE prefill: experts differ per token, run token by token (decode path).
+        static const bool tokenwise = std::getenv("ALVEARE_MOE_TOKENWISE") != nullptr;
+        if (!tokenwise && run_moe_layer_batch(x_batch, nrows, pos_start, layer, out_batch)) return;
+        // Fallback: token by token (decode path).
         const int H = config_.hidden_size;
         for (int b = 0; b < nrows; ++b)
             run_layer(x_batch + size_t(b) * H, pos_start + b, layer, out_batch + size_t(b) * H,

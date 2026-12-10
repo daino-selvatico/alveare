@@ -16,7 +16,7 @@ from aie.iron import (
     Worker,
 )
 from aie.iron.controlflow import range_
-from aie.helpers.taplib import TensorTiler2D
+from aie.helpers.taplib import TensorTiler2D, TensorAccessPattern
 from aie.utils.benchmark import run_iters
 from aie.utils.hostruntime.argparse import add_benchmark_args, add_compile_args
 from aie.utils.hostruntime.cli import run_design_cli
@@ -66,7 +66,25 @@ def gemm_q_npu(
                                   arg_types=[y_ty], compile_flags=flags,
                                   include_dirs=[cxx_header_path()])
 
-        def core32(of_w, of_x, of_y, zk, gk):
+        # flex (ALVEARE_GEMM_FLEX=1): N and K are runtime. Every core step makes one
+        # partial y tile for one (m-tile, k-chunk): zero, one gemm_q call, release;
+        # the runtime sequence streams tpc x kt such steps per column and writes
+        # Y[kt][N*B] (v2 C-tile layout per chunk), and the host sums the kt partials.
+        # The device config depends only on (m, B, k_tile), so every shape shares
+        # one xclbin / hardware context, and the weights are the flex gemv ones.
+        flex = os.environ.get("ALVEARE_GEMM_FLEX") == "1"
+        if flex:
+            def core32(of_w, of_x, of_y, zk, gk):
+                ey = of_y.acquire(1)
+                zk(ey)
+                ew = of_w.acquire(1)
+                ex = of_x.acquire(1)
+                gk(ew, ex, ey)
+                of_w.release(1)
+                of_x.release(1)
+                of_y.release(1)
+        else:
+          def core32(of_w, of_x, of_y, zk, gk):
             for _ in range_(tpc):
                 ey = of_y.acquire(1)
                 zk(ey)
@@ -78,7 +96,10 @@ def gemm_q_npu(
                     of_x.release(1)
                 of_y.release(1)
 
-        of_x = ObjectFifo(x_ty, name="of_x", depth=2)
+        # flex runs k_tile 704 (it must divide the flex weights' padded K): two x
+        # buffers of B*704 bf16 would not fit L1 next to the weights, so one.
+        x_depth = 1 if os.environ.get("ALVEARE_GEMM_FLEX") == "1" and B * k_tile * 2 > 16384 else 2
+        of_x = ObjectFifo(x_ty, name="of_x", depth=x_depth)
         W_l2l1 = [[None] * n_aie_cols for _ in range(n_aie_rows)]
         Y_l1l2 = [[None] * n_aie_cols for _ in range(n_aie_rows)]
         W_l3l2, Y_l2l3 = [None] * n_aie_cols, [None] * n_aie_cols
@@ -109,6 +130,23 @@ def gemm_q_npu(
             (1, B * K), (1, B * k_tile), (1, kt), pattern_repeat=tpc, prune_step=False)[0]
         y_col_taps = TensorTiler2D.group_tiler(
             (1, N * B), (1, n_aie_rows * m * B), (1, tpc), prune_step=False)
+
+        if flex:
+            KB = (K // 32) * qblk
+            Y_ty = np.ndarray[(kt * N * B,), np.dtype[np.float32]]
+            # x chunk kc for every (m-tile, kc) step; inner dims split to stay
+            # under the 10-bit DMA wrap.
+            xc = B * k_tile
+            xi = 128 if xc % 128 == 0 else 64
+            x_tap = TensorAccessPattern((1, B * K), 0, [tpc, kt, xc // xi, xi], [0, xc, xi, 1])
+            w_col_taps = [TensorAccessPattern((N, KB), col * tpc * n_aie_rows * m * KB,
+                                              [tpc, kt, n_aie_rows * m, ktb],
+                                              [n_aie_rows * m * KB, ktb, KB, 1])
+                          for col in range(n_aie_cols)]
+            yt = n_aie_rows * m * B
+            y_col_taps = [TensorAccessPattern((1, kt * N * B), col * tpc * yt,
+                                              [tpc, kt, yt // 128, 128], [yt, N * B, 128, 1])
+                          for col in range(n_aie_cols)]
 
         rt = Runtime()
         with rt.sequence(W_ty, X_ty, Y_ty) as (w_in, x_in, y_out):

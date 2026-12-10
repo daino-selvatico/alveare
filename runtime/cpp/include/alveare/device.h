@@ -37,6 +37,14 @@ inline DeviceType string_to_device_type(const std::string& s) {
 using WeightHandle = uint32_t;
 inline constexpr WeightHandle kInvalidWeight = 0xFFFFFFFFu;
 
+// One batched matmul job: y (rows x N bf16) = x (rows x K bf16) @ W^T, row-major.
+struct GemmJob {
+    WeightHandle w = kInvalidWeight;
+    const void* x = nullptr;
+    int rows = 0;
+    void* y = nullptr;
+};
+
 // Unified abstract compute device interface.
 // Decouples model execution logic from hardware-specific implementations (XDNA2 NPU, x86 CPU, Vulkan GPU).
 class ComputeDevice {
@@ -75,6 +83,16 @@ public:
 
     // Prefill GEMM execution: Y[B, N] = X[B, K] @ W^T
     virtual void run_gemm(int B, int N, int K, WeightHandle w, const void* x_bf16, void* y_bf16) = 0;
+
+    // Many weights of one (N, K) shape, each against its own rows (MoE prefill:
+    // one job per expert with the tokens routed to it). The default runs a gemv
+    // per row; the NPU runs flex gemm kernels when the manifest has them.
+    virtual void run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) {
+        for (const GemmJob& j : jobs)
+            for (int r = 0; r < j.rows; ++r)
+                run_gemv(N, K, j.w, static_cast<const uint16_t*>(j.x) + size_t(r) * K,
+                         static_cast<uint16_t*>(j.y) + size_t(r) * N);
+    }
 
     // Streamed batched GEMM execution (for weights streamed from host memory)
     virtual void run_gemm_streamed(int B, int N, int K, const void* packed, size_t nbytes,
