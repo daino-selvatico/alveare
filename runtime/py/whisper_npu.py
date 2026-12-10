@@ -19,7 +19,7 @@ import numpy as np
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 LIB_PATH = Path(os.environ.get("ALVEARE_NPU_LIB", ROOT_DIR / "runtime" / "cpp" / "build" / "libalveare_npu_c.so"))
-FLEX_MANIFEST = ROOT_DIR / "kernels" / "build" / "whisper-flex" / "manifest.json"
+FLEX_MANIFEST = Path(os.environ.get("ALVEARE_WHISPER_MANIFEST", ROOT_DIR / "kernels" / "build" / "whisper-flex" / "manifest.json"))
 
 
 def pack_weight_q4(W: np.ndarray) -> np.ndarray:
