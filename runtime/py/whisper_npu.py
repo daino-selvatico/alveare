@@ -57,6 +57,10 @@ def load_lib(path: Path = LIB_PATH):
     lib.alveare_device_run_linear.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                               ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p, ctypes.c_int,
                                               ctypes.POINTER(ctypes.c_void_p)]
+    if hasattr(lib, "alveare_device_run_linear_f32"):
+        lib.alveare_device_run_linear_f32.restype = ctypes.c_int
+        lib.alveare_device_run_linear_f32.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_uint32,
+                                                      ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
     return lib
 
 
@@ -75,6 +79,9 @@ def offload_whisper(model, manifest: Path = FLEX_MANIFEST, log=print) -> int:
         log("[WhisperNPU] NPU device not available: CPU only")
         return 0
 
+    HAS_F32 = hasattr(lib, "alveare_device_run_linear_f32")
+    F32_MIN_ROWS = int(os.environ.get("ALVEARE_WHISPER_F32_MIN_ROWS", "48"))
+
     class NpuLinear(nn.Module):
         def __init__(self, lin: nn.Linear):
             super().__init__()
@@ -89,6 +96,16 @@ def offload_whisper(model, manifest: Path = FLEX_MANIFEST, log=print) -> int:
 
         def forward(self, x):
             shape = x.shape
+            if HAS_F32 and x.dtype == torch.float32 and x.numel() // self.K >= F32_MIN_ROWS:
+                # Many rows (encoder): fp32 in, fp32 + bias out, converted in the C++ path.
+                x2 = x.reshape(-1, self.K).contiguous()
+                rows = x2.shape[0]
+                y = torch.empty(rows, self.N, dtype=torch.float32)
+                bias = ctypes.c_void_p(self.bias.data_ptr()) if self.bias is not None else None
+                if lib.alveare_device_run_linear_f32(dev, self.N, self.K, self.wh[0], ctypes.c_void_p(x2.data_ptr()),
+                                                     rows, ctypes.c_void_p(y.data_ptr()), bias) != 0:
+                    raise RuntimeError(f"NPU linear {self.N}x{self.K} failed")
+                return y.reshape(*shape[:-1], self.N)
             x2 = x.reshape(-1, self.K).to(torch.bfloat16).contiguous()
             rows = x2.shape[0]
             y = torch.empty(rows, self.N, dtype=torch.bfloat16)

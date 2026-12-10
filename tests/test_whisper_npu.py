@@ -61,4 +61,14 @@ def test_whisper_flex_build_writes_one_context_manifest(bk, monkeypatch, tmp_pat
     assert ("gemv", 13312, 1408) in kinds and ("gemm", 13312, 1408) not in kinds
     assert {e["xclbin"] for e in m["kernels"] if e["kind"] == "gemv"} == {"gemv_flex_m16_kt704_q18.xclbin"}
     assert {e["xclbin"] for e in m["kernels"] if e["kind"] == "gemm"} == {"gemm_flex_m16_b16_kt704_q18.xclbin"}
+    # weight-stationary gemm for the encoder's 1500 rows: every shape, one xclbin
+    ws = [e for e in m["kernels"] if e["kind"] == "gemm_ws"]
+    assert sorted((e["N"], e["K"]) for e in ws) == [(1536, 1408), (1536, 5632), (5120, 1408)]
+    assert {e["xclbin"] for e in ws} == {"gemm_ws_m16_r64_q18.xclbin"}
+    assert all(e["B"] == 16 * bk.GEMM_WS_NRB and e["flex"] and e["wlayout"] == "unit" for e in ws)
+    assert not list(out.glob("gemmws_*.xclbin"))   # only the shared one is kept
     bk.compiled.clear()
+    # second run: everything reused, nothing compiled, same manifest
+    _run(bk, monkeypatch, "--whisper-flex", "1280:5120:51866", "--out", str(out))
+    assert bk.compiled == []
+    assert json.loads((out / "manifest.json").read_text()) == m

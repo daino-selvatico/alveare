@@ -146,6 +146,7 @@ def bk(monkeypatch):
     fakes = {
         "kernels.gemv_q.gemv_q": types.SimpleNamespace(gemv_q_npu=FakeDesign("gemv")),
         "kernels.gemm_q.gemm_q": types.SimpleNamespace(gemm_q_npu=FakeDesign("gemm")),
+        "kernels.gemm_q.gemm_ws": types.SimpleNamespace(gemm_ws_npu=FakeDesign("gemm_ws")),
         "kernels.ffn_fused.ffn_fused": types.SimpleNamespace(ffn_fused_npu=FakeDesign("ffn")),
         "aie": types.ModuleType("aie"),
         "aie.iron": types.SimpleNamespace(set_current_device=lambda *_a, **_k: None),

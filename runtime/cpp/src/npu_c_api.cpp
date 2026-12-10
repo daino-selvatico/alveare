@@ -135,6 +135,25 @@ int alveare_device_run_linear(void* device_ptr, int N, int K, int nw, const uint
     }
 }
 
+// As alveare_device_run_linear, for many rows, with fp32 x and y and the bias
+// (N floats, may be null) added to y: the conversions run inside the NPU path's
+// host prep and post instead of as separate passes over the activations.
+int alveare_device_run_linear_f32(void* device_ptr, int N, int K, uint32_t weight, const float* x,
+                                  int rows, float* y, const float* bias) {
+    if (!device_ptr || rows <= 0) return 1;
+    auto* dev = static_cast<alveare::ComputeDevice*>(device_ptr);
+    try {
+        alveare::GemmJob j{weight, x, rows, y};
+        j.f32 = true;
+        j.bias = bias;
+        dev->run_gemm_jobs(N, K, {j});
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "[Device C-API] run_linear_f32 failed: " << e.what() << std::endl;
+        return 2;
+    }
+}
+
 // Milliseconds spent in the batched NPU gemm since the last call: host prep,
 // device wait, host post (diagnostics).
 void alveare_npu_gemm_prof(double* prep_ms, double* dev_ms, double* post_ms) {

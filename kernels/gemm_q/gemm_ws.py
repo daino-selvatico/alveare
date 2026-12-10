@@ -23,10 +23,12 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 import aie.iron as iron
-from aie.iron import CompileTime, ExternalFunction, In, Kernel, ObjectFifo, Out, Program, Runtime, Worker
+from aie.iron import Buffer, CompileTime, ExternalFunction, In, Kernel, ObjectFifo, Out, Program, Runtime, Worker
 from aie.iron.controlflow import range_
 from aie.helpers.taplib import TensorAccessPattern
 from aie.utils.config import cxx_header_path
+from aie.extras.dialects import arith
+from aie.dialects.aie import T
 
 
 @iron.jit(aiecc_flags=["--dynamic-objFifos"])
@@ -70,21 +72,38 @@ def gemm_ws_npu(
 
     # One step = one weight tile (4m rows of the column) over all kt chunks and
     # NRB row blocks, then NRB bf16 output tiles.
-    def core(of_w, of_x, of_y, kd, km, ks):
-        for _ in range_(kt):
+    #
+    # kt comes at runtime from an RTP that the runtime sequence writes before it
+    # starts the transfers, so one xclbin (one hardware context) serves every K.
+    # The core reads it after the step's first weight block has arrived: by then
+    # this launch's value is in place (it precedes the transfers in the insts).
+    def chunk(ew, of_x, kd, km):
+        for h in range(xsplit):
+            kd(ew, h * (k_call // 32))
+            for rb in range(nrb):
+                ex = of_x.acquire(1)
+                km(ex, rb)
+                of_x.release(1)
+
+    def core(of_w, of_x, of_y, kd, km, ks, rtp):
+        ew = of_w.acquire(1)
+        n_more = arith.index_cast(rtp[0], to=T.index())
+        chunk(ew, of_x, kd, km)
+        of_w.release(1)
+        for _ in range_(n_more):
             ew = of_w.acquire(1)
-            for h in range(xsplit):
-                kd(ew, h * (k_call // 32))
-                for rb in range(nrb):
-                    ex = of_x.acquire(1)
-                    km(ex, rb)
-                    of_x.release(1)
+            chunk(ew, of_x, kd, km)
             of_w.release(1)
         for rb in range(nrb):
             ey = of_y.acquire(1)
             ks(ey, rb)
             of_y.release(1)
 
+    rtps = [[Buffer(np.ndarray[(1,), np.dtype[np.int32]], name=f"kt_{r}_{c}", initial_value=np.array([0], dtype=np.int32),
+                    use_write_rtp=True) for c in range(n_cols)] for r in range(n_rows)]
+
+    # One x stream broadcast to all 32 cores (two per-column streams measured the
+    # same device time; four or more do not route).
     of_x = ObjectFifo(x_ty, name="of_x", depth=2)
     W_l2l1 = [[None] * n_cols for _ in range(n_rows)]
     Y_l1l2 = [[None] * n_cols for _ in range(n_rows)]
@@ -103,7 +122,7 @@ def gemm_ws_npu(
             Y_l1l2[r][col] = ysub[r]
 
     workers = Worker.grid(n_rows, n_cols, lambda row, col: Worker(
-        core, [W_l2l1[row][col].cons(), of_x.cons(), Y_l1l2[row][col].prod(), kd, km, ks],
+        core, [W_l2l1[row][col].cons(), of_x.cons(), Y_l1l2[row][col].prod(), kd, km, ks, rtps[row][col]],
         stack_size=0xF00))
 
     KB = (K // 32) * qblk
@@ -126,6 +145,10 @@ def gemm_ws_npu(
 
     rt = Runtime()
     with rt.sequence(W_ty, X_ty, Y_ty) as (w_in, x_in, y_out):
+        def set_kt(*bufs):
+            for b in bufs:
+                b[0] = kt - 1   # chunks after the first
+        rt.inline_ops(set_kt, [b for row in rtps for b in row])
         rt.start(*[w for row in workers for w in row])
         tg = rt.task_group()
         rt.fill(of_x.prod(), x_in, x_tap, task_group=tg)

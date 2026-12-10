@@ -6,6 +6,7 @@
 #include <iostream>
 #include <string>
 #include <cstring>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -736,6 +737,15 @@ static int gemm_host_threads() {
     return n;
 }
 
+static inline uint16_t f32_to_bf16(float f) {
+    uint32_t u; std::memcpy(&u, &f, 4);
+    u += 0x7FFFu + ((u >> 16) & 1u);   // round to nearest even (no NaN inputs here)
+    return uint16_t(u >> 16);
+}
+static inline float bf16_to_f32(uint16_t h) {
+    const uint32_t u = uint32_t(h) << 16; float f; std::memcpy(&f, &u, 4); return f;
+}
+
 bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
     static const bool off = std::getenv("ALVEARE_NO_GEMM_WS") != nullptr;
     static const int min_rows = [] { const char* e = std::getenv("ALVEARE_GEMM_WS_MIN_ROWS"); return e ? std::atoi(e) : 48; }();
@@ -783,6 +793,8 @@ bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
             const GemmJob& j = jobs[p.job];
             uint16_t* xd = lk.x_bos[slot(k, q)].map<uint16_t*>();
             const uint16_t* xs = static_cast<const uint16_t*>(j.x) + size_t(p.row0) * K;
+            const float* xf = static_cast<const float*>(j.x) + size_t(p.row0) * K;
+            const bool f32 = j.f32;
             const int nkk = k_call / 8;
             // One 8 x 8 (8 rows, 8 k) block at a time: 8 short contiguous reads,
             // one contiguous 64-element write.
@@ -793,9 +805,11 @@ bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
                 uint16_t* d = xd + size_t(part) * 16 * k_call;
                 for (int bb = 0; bb < 2; ++bb) {
                     const uint16_t* src[8];
+                    const float* srcf[8];
                     for (int bl = 0; bl < 8; ++bl) {
                         const int row = rb * 16 + bb * 8 + bl;
                         src[bl] = row < p.nrows ? xs + size_t(row) * K : nullptr;
+                        srcf[bl] = row < p.nrows ? xf + size_t(row) * K : nullptr;
                     }
                     for (int kk = 0; kk < nkk; ++kk) {
                         uint16_t* blk = d + kk * 128 + bb * 64;   // [8 k][8 b]
@@ -803,13 +817,19 @@ bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
                         if (kb + 8 <= K) {
                             for (int bl = 0; bl < 8; ++bl) {
                                 if (!src[bl]) { for (int kl = 0; kl < 8; ++kl) blk[kl * 8 + bl] = 0; continue; }
-                                const uint16_t* sp = src[bl] + kb;
-                                for (int kl = 0; kl < 8; ++kl) blk[kl * 8 + bl] = sp[kl];
+                                if (f32) {
+                                    const float* sp = srcf[bl] + kb;
+                                    for (int kl = 0; kl < 8; ++kl) blk[kl * 8 + bl] = f32_to_bf16(sp[kl]);
+                                } else {
+                                    const uint16_t* sp = src[bl] + kb;
+                                    for (int kl = 0; kl < 8; ++kl) blk[kl * 8 + bl] = sp[kl];
+                                }
                             }
                         } else {
                             for (int bl = 0; bl < 8; ++bl)
                                 for (int kl = 0; kl < 8; ++kl)
-                                    blk[kl * 8 + bl] = (src[bl] && kb + kl < K) ? src[bl][kb + kl] : uint16_t(0);
+                                    blk[kl * 8 + bl] = !(src[bl] && kb + kl < K) ? uint16_t(0)
+                                                     : f32 ? f32_to_bf16(srcf[bl][kb + kl]) : src[bl][kb + kl];
                         }
                     }
                 }
@@ -843,6 +863,9 @@ bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
             collect_output(yb, out_bytes, 2, "gemm ws");
             const uint16_t* yp = yb.map<const uint16_t*>();
             uint16_t* dst = static_cast<uint16_t*>(j.y) + size_t(p.row0) * N;
+            float* dstf = static_cast<float*>(j.y) + size_t(p.row0) * N;
+            const bool f32 = j.f32;
+            const float* bias = j.bias;
             const int ntile = 8 * tpc;   // (col, tile) pairs: 4m rows of N each
             #pragma omp parallel for num_threads(hthreads) schedule(static)
             for (int ct = 0; ct < ntile; ++ct) {
@@ -858,8 +881,14 @@ bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
                                 for (int bl = 0; bl < 8; ++bl) {
                                     const int row = rb * 16 + bb * 8 + bl;
                                     if (row >= p.nrows) break;
-                                    uint16_t* dr = dst + size_t(row) * N + n0;   // 8 contiguous n
-                                    for (int nl = 0; nl < nn; ++nl) dr[nl] = t8[nl * 8 + bl];
+                                    if (f32) {
+                                        float* dr = dstf + size_t(row) * N + n0;
+                                        for (int nl = 0; nl < nn; ++nl)
+                                            dr[nl] = bf16_to_f32(t8[nl * 8 + bl]) + (bias ? bias[n0 + nl] : 0.f);
+                                    } else {
+                                        uint16_t* dr = dst + size_t(row) * N + n0;   // 8 contiguous n
+                                        for (int nl = 0; nl < nn; ++nl) dr[nl] = t8[nl * 8 + bl];
+                                    }
                                 }
                             }
                 }
@@ -868,6 +897,14 @@ bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
         g_gp_post += msd(std::chrono::steady_clock::now() - t0).count();
     };
     prep(0);
+    if (static const int bench = [] { const char* e = std::getenv("ALVEARE_GEMM_WS_BENCH"); return e ? std::atoi(e) : 0; }(); bench > 0) {
+        // Device-only time: the first wave's launches again on the same buffers.
+        auto t0 = std::chrono::steady_clock::now();
+        for (int it = 0; it < bench; ++it) { auto rr = launch(0); for (auto& r : rr) r.wait(); }
+        const double ms = msd(std::chrono::steady_clock::now() - t0).count() / bench / wave_n(0);
+        std::fprintf(stderr, "[gemm_ws] %dx%d: %.3f ms per %d-row launch (device), %.0f GMAC/s\n",
+                     Np, Kp, ms, R, double(R) * Np * Kp / ms / 1e6);
+    }
     std::vector<xrt::run> cur = launch(0);
     for (size_t k = 0; k < nwaves; ++k) {
         if (k + 1 < nwaves) prep(k + 1);
@@ -884,6 +921,29 @@ void NpuRegistry::run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) 
     if (jobs.empty()) return;
     for (const GemmJob& j : jobs)
         if (j.w >= impl_->weights.size()) throw std::runtime_error("npu: invalid weight handle");
+    if (std::any_of(jobs.begin(), jobs.end(), [](const GemmJob& g) { return g.f32; })) {
+        if (impl_->weights[jobs[0].w].flex && run_gemm_ws(N, K, jobs)) return;
+        // Other kernels take bf16: convert around them.
+        std::vector<std::vector<uint16_t>> xb(jobs.size()), yb(jobs.size());
+        std::vector<GemmJob> bj(jobs);
+        for (size_t q = 0; q < jobs.size(); ++q) {
+            if (!jobs[q].f32) continue;
+            const float* xf = static_cast<const float*>(jobs[q].x);
+            xb[q].resize(size_t(jobs[q].rows) * K);
+            yb[q].resize(size_t(jobs[q].rows) * N);
+            for (size_t e = 0; e < xb[q].size(); ++e) xb[q][e] = f32_to_bf16(xf[e]);
+            bj[q].x = xb[q].data(); bj[q].y = yb[q].data(); bj[q].f32 = false; bj[q].bias = nullptr;
+        }
+        run_gemm_jobs(N, K, bj);
+        for (size_t q = 0; q < jobs.size(); ++q) {
+            if (!jobs[q].f32) continue;
+            float* yf = static_cast<float*>(jobs[q].y);
+            for (int r = 0; r < jobs[q].rows; ++r)
+                for (int n = 0; n < N; ++n)
+                    yf[size_t(r) * N + n] = bf16_to_f32(yb[q][size_t(r) * N + n]) + (jobs[q].bias ? jobs[q].bias[n] : 0.f);
+        }
+        return;
+    }
     const ResidentWeight& r0 = impl_->weights[jobs[0].w];
     const KernelSpec* g = nullptr;
     if (r0.flex)
