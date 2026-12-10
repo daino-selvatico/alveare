@@ -399,6 +399,43 @@ def compile_gemv_flex(N: int, K: int, out: Path, build: bool) -> dict:
 
 
 FLEX_GEMM_B = 16   # rows per flex gemm run (prefill); the runtime pads a job's rows to it
+# Decode MoE: up to FLEX_SEGS experts of a token in one launch ("gemv_segs"). 6 or
+# more compiled, but the 6-segment run never completed on the NPU (shim BDs).
+FLEX_SEGS = 5
+
+
+def moe_expert_shapes(cfg: dict) -> list[tuple[int, int]]:
+    """Padded (N, K) of the routed experts' gate_up and down (the shared expert
+    runs as tiles of these shapes in the same calls)."""
+    H, Ie = cfg["hidden_size"], cfg["moe_intermediate_size"]
+    return sorted({flex_pad(2 * Ie, H), flex_pad(H, Ie)})
+
+
+def compile_gemv_segs(N: int, K: int, segs: int, out: Path, build: bool) -> dict:
+    """Insts that run `segs` pooled weights of a flex shape in one launch; the
+    runtime rewrites their weight offsets per launch. Same xclbin as the flex gemv."""
+    name = f"gemvflexs{segs}_{N}x{K}"
+    xclbin = out / f"{name}.xclbin"
+    insts = out / f"{name}.insts"
+    entry = {"kind": "gemv_segs", "B": segs, "N": N, "K": K, "m": FLEX_M, "k_tile": FLEX_K_TILE,
+             "n_cores": 32, "core": "v4", "qblk": 18, "flex": True, "wlayout": "unit",
+             "xclbin": xclbin.name, "insts": insts.name}
+    env = dict(ALVEARE_GEMV_FLEX="1", ALVEARE_GEMV_RUNTIME_N="1", ALVEARE_GEMV_QBLK="18",
+               ALVEARE_GEMV_FLEX_SEGS=str(segs))
+    os.environ.update(env)
+    try:
+        if build:
+            _fresh_prj(xclbin)
+            gemv_q_npu.specialize(N=N, K=K, m=FLEX_M, k_tile=FLEX_K_TILE).compile(
+                xclbin_path=str(xclbin), inst_path=str(insts))
+        _share_gemv_context(entry, xclbin, out, f"gemv_flex_m{FLEX_M}_kt{FLEX_K_TILE}_q18.xclbin")
+    finally:
+        for k in env:
+            os.environ.pop(k, None)
+    if entry["xclbin"] == xclbin.name:
+        raise SystemExit(f"{name}: device config differs from the shared flex xclbin")
+    xclbin.unlink(missing_ok=True)
+    return entry
 
 
 def compile_gemm_flex(N: int, K: int, out: Path, build: bool) -> dict:
@@ -446,10 +483,17 @@ def build_moe(cfg: dict, args) -> None:
         build = args.force or not insts.exists() or not canon.exists()
         print(f"{'Compiling' if build else 'Reusing'} flex gemm {N}x{K} ...")
         entries.append(compile_gemm_flex(N, K, args.out, build))
+    for N, K in moe_expert_shapes(cfg):
+        for segs in range(2, FLEX_SEGS + 1):
+            insts = args.out / f"gemvflexs{segs}_{N}x{K}.insts"
+            canon = args.out / f"gemv_flex_m{FLEX_M}_kt{FLEX_K_TILE}_q18.xclbin"
+            build = args.force or not insts.exists() or not canon.exists()
+            print(f"{'Compiling' if build else 'Reusing'} flex gemv {N}x{K}, {segs} experts per launch ...")
+            entries.append(compile_gemv_segs(N, K, segs, args.out, build))
     manifest = {"model_type": cfg.get("model_type"), "num_hidden_layers": cfg["num_hidden_layers"],
                 "kernel_name": "MLIR_AIE", "opcode": 3, "kernels": entries}
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    print(f"\nWrote {args.out / 'manifest.json'} with {len(entries)} flex kernels (gemv + gemm).")
+    print(f"\nWrote {args.out / 'manifest.json'} with {len(entries)} flex kernels (gemv, gemv_segs, gemm).")
 
 
 def compile_gemm(B: int, N: int, K: int, out: Path, build: bool) -> dict:

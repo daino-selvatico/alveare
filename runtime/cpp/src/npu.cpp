@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <array>
 #include <iostream>
 #include <string>
 #include <cstring>
@@ -108,6 +109,14 @@ struct LoadedKernel {
     size_t w_scratch_bytes = 0; // current allocation of w_scratch
     bool pinned = false;
     uint64_t last_used = 0;
+    // "gemv_segs" (B = segments per launch): the weight offsets in the insts are
+    // rewritten per launch. instr_host = the insts as built; seg_patch = (word,
+    // segment, column) of every offset; instr_bos = one insts copy per launch in flight.
+    std::vector<uint32_t> instr_host;
+    std::vector<std::array<uint32_t, 3>> seg_patch;
+    std::vector<xrt::bo> instr_bos;
+    size_t seg_col_stride = 0;
+    bool seg_ok = false;
 };
 
 struct ResidentWeight {
@@ -120,6 +129,17 @@ struct ResidentWeight {
     int Np = 0;
     int Kp = 0;
     std::string wlayout;   // flex: "unit" or "" (row-major), as the kernel's manifest entry
+    // Pooled (flex shapes that have "gemv_segs" kernels): `bo` is a sub-buffer of
+    // pools[pool] at byte pool_off, so several experts can go in one launch.
+    int pool = -1;
+    size_t pool_off = 0;
+};
+
+// One big weight buffer per flex shape, filled weight after weight.
+struct WeightPool {
+    xrt::bo bo;
+    size_t cap = 0, used = 0;
+    int Np = 0, Kp = 0;
 };
 
 } // namespace
@@ -136,6 +156,19 @@ struct NpuRegistry::Impl {
     std::vector<KernelSpec> specs;
     std::map<std::string, LoadedKernel> loaded;
     std::vector<ResidentWeight> weights;
+    std::vector<WeightPool> pools;
+
+    // Segment counts of the "gemv_segs" kernels for a flex (Np, Kp), largest first.
+    std::vector<int> seg_sizes(int Np, int Kp, bool for_pool = false) const {
+        static const bool off = std::getenv("ALVEARE_NO_GEMV_SEGS") != nullptr;
+        static const bool no_pool = std::getenv("ALVEARE_NO_WPOOL") != nullptr;
+        std::vector<int> v;
+        if (for_pool ? no_pool : off) return v;
+        for (const auto& s : specs)
+            if (s.kind == "gemv_segs" && s.N == Np && s.K == Kp && s.B > 1) v.push_back(s.B);
+        std::sort(v.rbegin(), v.rend());
+        return v;
+    }
 
     const KernelSpec* find_spec(const std::string& kind, int N, int K,
                                 int B, int H = 0, int I = 0, const std::string& act = "") const {
@@ -246,6 +279,27 @@ struct NpuRegistry::Impl {
                 std::memcpy(lk.instr.map<void*>(), instrs.data(),
                             instrs.size() * sizeof(uint32_t));
                 lk.instr.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+                if (spec->kind == "gemv_segs") {
+                    // Find every weight offset by its compiled value: segment s,
+                    // column c is at (s + 1) * seg_stride + c * col_stride.
+                    lk.instr_host = instrs;
+                    const size_t ktb = size_t(spec->k_tile / 32) * 18;
+                    const size_t tpc = size_t(spec->N) / (32 * spec->m), kt = size_t(spec->K / spec->k_tile);
+                    const size_t seg_stride = size_t(spec->N) * (spec->K / 32) * 18;
+                    lk.seg_col_stride = tpc * kt * 4 * spec->m * ktb;
+                    lk.seg_ok = true;
+                    for (uint32_t sg = 0; sg < uint32_t(spec->B) && lk.seg_ok; ++sg)
+                        for (uint32_t c = 0; c < 8; ++c) {
+                            const uint64_t v = (sg + 1) * seg_stride + c * lk.seg_col_stride;
+                            int hits = 0;
+                            for (size_t i = 0; i < instrs.size(); ++i)
+                                if (instrs[i] == v) { lk.seg_patch.push_back({uint32_t(i), sg, c}); ++hits; }
+                            if (hits == 0) { lk.seg_ok = false; break; }
+                        }
+                    if (!lk.seg_ok)
+                        std::fprintf(stderr, "[npu] %s: weight offsets not found in the insts, segments off\n",
+                                     spec->insts.c_str());
+                }
 
                 size_t x_bytes = 0, y_bytes = 0;
                 if (kind == "ffn_fused") {
@@ -369,7 +423,32 @@ WeightHandle NpuRegistry::create_gemv_weight(int N, int K, const void* packed,
         ResidentWeight rw;
         rw.N = N; rw.K = K; rw.Np = fs->N; rw.Kp = fs->K; rw.flex = true; rw.qblk = 18;
         const size_t dev_bytes = size_t(fs->N) * kbp * 18;
-        rw.bo = xrt::bo(impl_->device, dev_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(3));
+        if (!impl_->seg_sizes(fs->N, fs->K, true).empty()) {
+            // Pooled: one buffer per shape, 4 KB-aligned slots (sub-buffers).
+            static const size_t cap_mb = [] { const char* e = std::getenv("ALVEARE_WPOOL_MB"); return e ? size_t(std::atoll(e)) : size_t(1024); }();
+            const size_t slot = (dev_bytes + 4095) / 4096 * 4096;
+            int pi = -1;
+            for (int i = int(impl_->pools.size()) - 1; i >= 0; --i) {
+                const WeightPool& p = impl_->pools[i];
+                if (p.Np == fs->N && p.Kp == fs->K && p.used + slot <= p.cap) { pi = i; break; }
+                if (p.Np == fs->N && p.Kp == fs->K) break;   // only the newest pool of a shape fills
+            }
+            if (pi < 0) {
+                WeightPool p;
+                p.cap = std::max(slot, cap_mb << 20) / slot * slot;
+                p.Np = fs->N; p.Kp = fs->K;
+                p.bo = xrt::bo(impl_->device, p.cap, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(3));
+                impl_->pools.push_back(std::move(p));
+                pi = int(impl_->pools.size()) - 1;
+            }
+            WeightPool& p = impl_->pools[pi];
+            rw.pool = pi;
+            rw.pool_off = p.used;
+            rw.bo = xrt::bo(p.bo, dev_bytes, p.used);
+            p.used += slot;
+        } else {
+            rw.bo = xrt::bo(impl_->device, dev_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(3));
+        }
         auto* dst = rw.bo.map<uint8_t*>();
         std::memset(dst, 0, dev_bytes);
         const auto* src = static_cast<const uint8_t*>(packed);
@@ -493,6 +572,105 @@ static void collect_output(xrt::bo& bo, size_t bytes, size_t word, const char* w
 // Flex gemv: every weight is (N, K) padded to the same (Np, Kp); xs holds one
 // shared x or one x per weight. Launches all, then sums each weight's kt
 // partials y[c][n] into y_concat[i*N + n] (bf16).
+bool NpuRegistry::run_gemv_segs(int N, int K, const std::vector<WeightHandle>& ws,
+                                const std::vector<const void*>& xs, void* y_concat) {
+    const size_t n = ws.size();
+    const ResidentWeight& r0 = impl_->weights[ws[0]];
+    const int Np = r0.Np, Kp = r0.Kp;
+    const std::vector<int> sizes = impl_->seg_sizes(Np, Kp);
+    if (sizes.empty()) return false;
+    // Groups: runs of weights in the same pool, cut greedily into launch sizes.
+    struct Group { size_t start; int g; int pool; LoadedKernel* lk; size_t use; };
+    std::vector<Group> groups;
+    for (size_t i = 0; i < n;) {
+        const int pool = impl_->weights[ws[i]].pool;
+        if (pool < 0) return false;
+        size_t j = i;
+        while (j < n && impl_->weights[ws[j]].pool == pool) ++j;
+        size_t left = j - i;
+        while (left > 0) {
+            int g = 1;   // a leftover single weight goes on the plain flex gemv
+            for (int sz : sizes) if (size_t(sz) <= left) { g = sz; break; }
+            groups.push_back({i, g, pool, nullptr, 0});
+            i += g; left -= g;
+        }
+    }
+    std::map<LoadedKernel*, size_t> uses;
+    for (Group& gr : groups) {
+        gr.lk = gr.g == 1 ? &impl_->ensure_loaded("gemv", Np, Kp, 0) : &impl_->ensure_loaded("gemv_segs", Np, Kp, gr.g);
+        if (gr.g > 1 && !gr.lk->seg_ok) return false;
+        gr.use = uses[gr.lk]++;
+    }
+    const int k_tile = groups[0].lk->spec.k_tile;
+    const size_t kt = size_t(Kp / k_tile), tpc = size_t(Np) / (32 * groups[0].lk->spec.m);
+    const bool shared_x = xs.size() == 1;
+    std::vector<xrt::run> runs;
+    runs.reserve(groups.size());
+    for (Group& gr : groups) {
+        LoadedKernel& lk = *gr.lk;
+        const size_t in_bytes = size_t(gr.g) * tpc * Kp * 2, out_bytes = size_t(gr.g) * kt * Np * 2;
+        while (lk.x_bos.size() <= gr.use)
+            lk.x_bos.emplace_back(impl_->device, in_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(4));
+        while (lk.y_bos.size() <= gr.use)
+            lk.y_bos.emplace_back(impl_->device, out_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(5));
+        if (gr.g > 1)
+            while (lk.instr_bos.size() <= gr.use)
+                lk.instr_bos.emplace_back(impl_->device, lk.instr_host.size() * 4, XCL_BO_FLAGS_CACHEABLE,
+                                          lk.kernel.group_id(1));
+        // x of each segment, repeated tpc times (the insts read X[seg][tpc][Kp];
+        // the plain flex gemv reads X[Kp] tpc times by itself).
+        auto* xd = lk.x_bos[gr.use].map<uint8_t*>();
+        const size_t reps = gr.g > 1 ? tpc : 1;
+        for (int sg = 0; sg < gr.g; ++sg) {
+            const void* x = xs[shared_x ? 0 : gr.start + sg];
+            for (size_t t = 0; t < reps; ++t) {
+                uint8_t* d = xd + (size_t(sg) * tpc + t) * Kp * 2;
+                std::memcpy(d, x, size_t(K) * 2);
+                std::memset(d + size_t(K) * 2, 0, size_t(Kp - K) * 2);
+            }
+        }
+        lk.x_bos[gr.use].sync(XCL_BO_SYNC_BO_TO_DEVICE, gr.g > 1 ? in_bytes : size_t(Kp) * 2, 0);
+        if (gr.g == 1) {
+            arm_output(lk.y_bos[gr.use], out_bytes);
+            runs.push_back(lk.kernel(impl_->opcode, lk.instr, lk.ninstr, impl_->weights[ws[gr.start]].bo,
+                                     lk.x_bos[gr.use], lk.y_bos[gr.use]));
+            continue;
+        }
+        // Insts with this launch's weight offsets.
+        auto* ins = lk.instr_bos[gr.use].map<uint32_t*>();
+        std::memcpy(ins, lk.instr_host.data(), lk.instr_host.size() * 4);
+        for (const auto& pt : lk.seg_patch) {
+            const uint64_t off = impl_->weights[ws[gr.start + pt[1]]].pool_off + size_t(pt[2]) * lk.seg_col_stride;
+            ins[pt[0]] = uint32_t(off);
+        }
+        lk.instr_bos[gr.use].sync(XCL_BO_SYNC_BO_TO_DEVICE);
+        arm_output(lk.y_bos[gr.use], out_bytes);
+        runs.push_back(lk.kernel(impl_->opcode, lk.instr_bos[gr.use], lk.ninstr, impl_->pools[gr.pool].bo,
+                                 lk.x_bos[gr.use], lk.y_bos[gr.use]));
+    }
+    for (auto& r : runs) {
+        const auto st = r.wait(std::chrono::milliseconds(3000));
+        if (st != ERT_CMD_STATE_COMPLETED)
+            throw std::runtime_error("npu: gemv segs launch did not complete (state " + std::to_string(int(st)) + ")");
+    }
+    uint16_t* dst = static_cast<uint16_t*>(y_concat);
+    for (const Group& gr : groups) {
+        LoadedKernel& lk = *gr.lk;
+        const size_t out_bytes = size_t(gr.g) * kt * Np * 2;
+        collect_output(lk.y_bos[gr.use], out_bytes, 2, "gemv segs");
+        const uint16_t* yp = lk.y_bos[gr.use].map<const uint16_t*>();
+        for (int sg = 0; sg < gr.g; ++sg) {
+            const uint16_t* ys = yp + size_t(sg) * kt * Np;
+            for (int r = 0; r < N; ++r) {
+                float acc = 0.0f;
+                for (size_t c = 0; c < kt; ++c) { bf16 v; v.v = ys[c * Np + r]; acc += v.to_float(); }
+                dst[(gr.start + sg) * size_t(N) + r] = bf16(acc).v;
+            }
+        }
+    }
+    return true;
+}
+
 void NpuRegistry::run_gemv_flex(int N, int K, const std::vector<WeightHandle>& ws,
                                 const std::vector<const void*>& xs, void* y_concat) {
     prof::ScopedTimer _prof_timer(nullptr);
@@ -506,6 +684,7 @@ void NpuRegistry::run_gemv_flex(int N, int K, const std::vector<WeightHandle>& w
         if (!rw.flex || rw.N != N || rw.K != K || rw.Np != Np || rw.Kp != Kp)
             throw std::runtime_error("npu: flex gemv weight/shape mismatch");
     }
+    if (n >= 2 && r0.pool >= 0 && run_gemv_segs(N, K, ws, xs, y_concat)) return;
     LoadedKernel& lk = impl_->ensure_loaded("gemv", Np, Kp, 0);
     const int kt = Kp / lk.spec.k_tile;
     const size_t in_bytes = size_t(Kp) * 2, out_bytes = size_t(kt) * Np * 2;
