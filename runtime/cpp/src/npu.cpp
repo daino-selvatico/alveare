@@ -547,6 +547,11 @@ void NpuRegistry::run_gemv_flex(int N, int K, const std::vector<WeightHandle>& w
 
 // Host threads for the flex gemm pre/post-processing. More is slower: with all
 // 24 hardware threads a 3-run call took 18 ms instead of 1.5 (ALVEARE_GEMM_THREADS).
+static double g_gp_prep = 0, g_gp_dev = 0, g_gp_post = 0;
+void npu_gemm_prof_take(double& prep_ms, double& dev_ms, double& post_ms) {
+    prep_ms = g_gp_prep; dev_ms = g_gp_dev; post_ms = g_gp_post;
+    g_gp_prep = g_gp_dev = g_gp_post = 0;
+}
 static int gemm_host_threads() {
     static const int n = [] { const char* e = std::getenv("ALVEARE_GEMM_THREADS"); return e ? std::max(1, std::atoi(e)) : 6; }();
     return n;
@@ -579,16 +584,26 @@ void NpuRegistry::run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) 
     for (size_t i = 0; i < jobs.size(); ++i)
         for (int r = 0; r < jobs[i].rows; r += B)
             plan.push_back({i, r, std::min(B, jobs[i].rows - r)});
-    // Runs go out in waves (bounded host buffers and command queue).
+    // Runs go out in waves (bounded host buffers and command queue), double
+    // buffered: the host prepares wave k+1 and post-processes wave k-1 while the
+    // NPU runs wave k.
     const size_t wave = 32;
-    while (lk.x_bos.size() < std::min(wave, plan.size()))
+    const size_t nwaves = (plan.size() + wave - 1) / wave;
+    const size_t nbuf = std::min(nwaves > 1 ? 2 * wave : wave, plan.size());
+    while (lk.x_bos.size() < nbuf)
         lk.x_bos.emplace_back(impl_->device, in_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(4));
-    while (lk.y_bos.size() < std::min(wave, plan.size()))
+    while (lk.y_bos.size() < nbuf)
         lk.y_bos.emplace_back(impl_->device, out_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(5));
-    for (size_t w0 = 0; w0 < plan.size(); w0 += wave) {
-        const size_t nw = std::min(wave, plan.size() - w0);
-        // Host side in parallel: pad + tile x of every run of the wave.
-        #pragma omp parallel num_threads(int(std::min<size_t>(nw, gemm_host_threads())))
+    const int hthreads = gemm_host_threads();
+    using msd = std::chrono::duration<double, std::milli>;
+    auto wave_n = [&](size_t k) { return std::min(wave, plan.size() - k * wave); };
+    auto slot = [&](size_t k, size_t q) { return (k % 2) * wave + q; };
+
+    // Pad + tile x of every run of wave k.
+    auto prep = [&](size_t k) {
+        const size_t w0 = k * wave, nw = wave_n(k);
+        auto t0 = std::chrono::steady_clock::now();
+        #pragma omp parallel num_threads(int(std::min<size_t>(nw, hthreads)))
         {
             std::vector<uint16_t> xpad(size_t(B) * Kp);
             #pragma omp for schedule(static)
@@ -599,29 +614,44 @@ void NpuRegistry::run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) 
                 for (int r = 0; r < p.nrows; ++r)
                     std::memcpy(&xpad[size_t(r) * Kp],
                                 static_cast<const uint16_t*>(j.x) + size_t(p.row0 + r) * K, size_t(K) * 2);
-                gemm_v2_tile_x(xpad.data(), B, Kp, g->k_tile, lk.x_bos[q].map<uint16_t*>());
-                lk.x_bos[q].sync(XCL_BO_SYNC_BO_TO_DEVICE, in_bytes, 0);
-                arm_output(lk.y_bos[q], out_bytes);
+                xrt::bo& xb = lk.x_bos[slot(k, q)];
+                gemm_v2_tile_x(xpad.data(), B, Kp, g->k_tile, xb.map<uint16_t*>());
+                xb.sync(XCL_BO_SYNC_BO_TO_DEVICE, in_bytes, 0);
+                arm_output(lk.y_bos[slot(k, q)], out_bytes);
             }
         }
+        g_gp_prep += msd(std::chrono::steady_clock::now() - t0).count();
+    };
+    auto launch = [&](size_t k) {
+        const size_t w0 = k * wave, nw = wave_n(k);
         std::vector<xrt::run> runs;
         runs.reserve(nw);
         for (size_t q = 0; q < nw; ++q)
             runs.push_back(lk.kernel(impl_->opcode, lk.instr, lk.ninstr, impl_->weights[jobs[plan[w0 + q].job].w].bo,
-                                     lk.x_bos[q], lk.y_bos[q]));
+                                     lk.x_bos[slot(k, q)], lk.y_bos[slot(k, q)]));
+        return runs;
+    };
+    auto wait_all = [&](std::vector<xrt::run>& runs) {
+        auto t0 = std::chrono::steady_clock::now();
         for (auto& r : runs) r.wait();
-        // Sum the kt partials (same C-tile layout per chunk: a contiguous add),
-        // then untile into the job's bf16 rows.
+        g_gp_dev += msd(std::chrono::steady_clock::now() - t0).count();
+    };
+    // Sum the kt partials (same C-tile layout per chunk: a contiguous add),
+    // then untile into the job's bf16 rows.
+    auto post = [&](size_t k) {
+        const size_t w0 = k * wave, nw = wave_n(k);
+        auto t0 = std::chrono::steady_clock::now();
         const int m = g->m, NBB = B / 8;
-        #pragma omp parallel num_threads(int(std::min<size_t>(nw, gemm_host_threads())))
+        #pragma omp parallel num_threads(int(std::min<size_t>(nw, hthreads)))
         {
             std::vector<float> acc(size_t(Np) * B);
             #pragma omp for schedule(static)
             for (long q = 0; q < long(nw); ++q) {
                 const Run& p = plan[w0 + q];
                 const GemmJob& j = jobs[p.job];
-                collect_output(lk.y_bos[q], out_bytes, 4, "gemm flex");
-                const float* yp = lk.y_bos[q].map<const float*>();
+                xrt::bo& yb = lk.y_bos[slot(k, q)];
+                collect_output(yb, out_bytes, 4, "gemm flex");
+                const float* yp = yb.map<const float*>();
                 const size_t cs = size_t(Np) * B;
                 std::memcpy(acc.data(), yp, cs * sizeof(float));
                 for (int c = 1; c < kt; ++c) {
@@ -643,6 +673,16 @@ void NpuRegistry::run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) 
                             }
             }
         }
+        g_gp_post += msd(std::chrono::steady_clock::now() - t0).count();
+    };
+
+    prep(0);
+    std::vector<xrt::run> cur = launch(0);
+    for (size_t k = 0; k < nwaves; ++k) {
+        if (k + 1 < nwaves) prep(k + 1);         // overlaps wave k on the NPU
+        wait_all(cur);
+        if (k + 1 < nwaves) cur = launch(k + 1);
+        post(k);                                  // overlaps wave k+1 on the NPU
     }
 }
 

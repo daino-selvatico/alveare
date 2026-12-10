@@ -6,6 +6,7 @@
 //   out    = shared + moe   (run_layer then applies post_ffw_norm and the residual)
 // h is the post-attention residual stream (scratch_.x_post_attn).
 #include "alveare/model.h"
+#include "alveare/npu.h"
 #include "alveare/fused_ops.h"
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,43 @@
 #include <cstring>
 #include <numeric>
 #include <chrono>
+#if defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
+
+namespace {
+// Dot product of two float rows (router logits).
+inline float dot_f32(const float* a, const float* b, int n) {
+#if defined(__AVX2__) && defined(__FMA__)
+    __m256 s0 = _mm256_setzero_ps(), s1 = _mm256_setzero_ps(), s2 = _mm256_setzero_ps(), s3 = _mm256_setzero_ps();
+    int i = 0;
+    for (; i + 32 <= n; i += 32) {
+        s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+        s1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), s1);
+        s2 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 16), _mm256_loadu_ps(b + i + 16), s2);
+        s3 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 24), _mm256_loadu_ps(b + i + 24), s3);
+    }
+    for (; i + 8 <= n; i += 8) s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+    __m256 s = _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3));
+    __m128 h = _mm_add_ps(_mm256_castps256_ps128(s), _mm256_extractf128_ps(s, 1));
+    h = _mm_hadd_ps(h, h); h = _mm_hadd_ps(h, h);
+    float r = _mm_cvtss_f32(h);
+    for (; i < n; ++i) r += a[i] * b[i];
+    return r;
+#else
+    float r = 0.0f;
+    for (int i = 0; i < n; ++i) r += a[i] * b[i];
+    return r;
+#endif
+}
+// Scratch that keeps its storage between layers (no reallocation / zeroing:
+// every user writes all the elements it reads).
+template <class T> T* scratch(std::vector<T>& v, size_t n) {
+    if (v.size() < n) v.resize(n);
+    return v.data();
+}
+}  // namespace
+
 
 namespace alveare {
 
@@ -56,10 +94,7 @@ void Model::run_moe_ffn(const LayerWeights& lw, int layer, bf16* out) {
     const float inv_sqrt_h = 1.0f / std::sqrt(float(H));
     for (int i = 0; i < H; ++i) m.tmp[i] *= inv_sqrt_h * lw.router_scale[i];
     for (int e = 0; e < E; ++e) {
-        const float* w = &lw.router_w[size_t(e) * H];
-        float s = 0.0f;
-        for (int i = 0; i < H; ++i) s += w[i] * m.tmp[i];
-        m.logits[e] = s;
+        m.logits[e] = dot_f32(&lw.router_w[size_t(e) * H], m.tmp.data(), H);
     }
     const float mx = *std::max_element(m.logits.begin(), m.logits.end());
     float z = 0.0f;
@@ -237,12 +272,7 @@ bool Model::run_moe_layer_batch(const bf16* x, int T, int pos0, int layer, bf16*
         for (int i = 0; i < H; ++i) hf[i] = h[size_t(t) * H + i].to_float();
         rmsnorm_f(hf.data(), nullptr, tmp.data(), H, eps);
         for (int i = 0; i < H; ++i) tmp[i] *= inv_sqrt_h * lw.router_scale[i];
-        for (int e = 0; e < E; ++e) {
-            const float* w = &lw.router_w[size_t(e) * H];
-            float s = 0.0f;
-            for (int i = 0; i < H; ++i) s += w[i] * tmp[i];
-            logits[e] = s;
-        }
+        for (int e = 0; e < E; ++e) logits[e] = dot_f32(&lw.router_w[size_t(e) * H], tmp.data(), H);
         const float mx = *std::max_element(logits.begin(), logits.end());
         float z = 0.0f;
         for (int e = 0; e < E; ++e) { logits[e] = std::exp(logits[e] - mx); z += logits[e]; }
@@ -268,24 +298,30 @@ bool Model::run_moe_layer_batch(const bf16* x, int T, int pos0, int layer, bf16*
         for (int j = 0; j < TOPK; ++j) rows_of[top[size_t(t) * TOPK + j]].push_back(t * TOPK + j);
     const int ns_gu = int(lw.shared_gu_tiles.size()), ns_dn = int(lw.shared_down_chunks.size());
     const size_t NS = size_t(T) * TOPK;              // routed (token, expert) pairs
-    std::vector<bf16> xg(NS * H), gu(NS * 2 * Ie), act(NS * Ie), yd(NS * H);
-    std::vector<bf16> sgu(size_t(ns_gu) * T * 2 * Ie), sact(size_t(T) * I), sact_c(size_t(ns_dn) * T * Ie),
-        sy(size_t(ns_dn) * TH);
+    static std::vector<bf16> s_xg, s_gu, s_act, s_yd, s_sgu, s_sact, s_sactc, s_sy;
+    bf16* xg = scratch(s_xg, NS * H);
+    bf16* gu = scratch(s_gu, NS * 2 * Ie);
+    bf16* act = scratch(s_act, NS * Ie);
+    bf16* yd = scratch(s_yd, NS * H);
+    bf16* sgu = scratch(s_sgu, size_t(ns_gu) * T * 2 * Ie);
+    bf16* sact = scratch(s_sact, size_t(T) * I);
+    bf16* sact_c = scratch(s_sactc, size_t(ns_dn) * T * Ie);
+    bf16* sy = scratch(s_sy, size_t(ns_dn) * TH);
     std::vector<int> slot_row(NS);                   // (t*TOPK+j) -> packed row
+    std::vector<size_t> row0_of(E + 1, 0);
+    for (int e = 0; e < E; ++e) row0_of[e + 1] = row0_of[e] + rows_of[e].size();
     std::vector<GemmJob> jgu, jdn;
-    size_t r0 = 0;
     for (int e = 0; e < E; ++e) {
-        const auto& L = rows_of[e];
-        if (L.empty()) continue;
-        for (size_t i = 0; i < L.size(); ++i) {
-            slot_row[L[i]] = int(r0 + i);
-            std::memcpy(&xg[(r0 + i) * H], &xe[size_t(L[i] / TOPK) * H], size_t(H) * 2);
-        }
-        const int n = int(L.size());
+        const int n = int(rows_of[e].size());
+        if (n == 0) continue;
+        const size_t r0 = row0_of[e];
+        for (int i = 0; i < n; ++i) slot_row[rows_of[e][i]] = int(r0 + i);
         jgu.push_back({lw.exp_gate_up[e], &xg[r0 * H], n, &gu[r0 * 2 * Ie]});
         jdn.push_back({lw.exp_down[e], &act[r0 * Ie], n, &yd[r0 * H]});
-        r0 += L.size();
     }
+    #pragma omp parallel for schedule(static)
+    for (long sl = 0; sl < long(NS); ++sl)
+        std::memcpy(&xg[size_t(slot_row[sl]) * H], &xe[size_t(sl / TOPK) * H], size_t(H) * 2);
     for (int c = 0; c < ns_gu; ++c)
         jgu.push_back({lw.shared_gu_tiles[c], x2.data(), T, &sgu[size_t(c) * T * 2 * Ie]});
     for (int c = 0; c < ns_dn; ++c)
@@ -339,7 +375,9 @@ bool Model::run_moe_layer_batch(const bf16* x, int T, int pos0, int layer, bf16*
     if (prof && layer == config_.num_hidden_layers - 1) {
         std::fprintf(stderr, "[moe-prefill-prof] T=%d", T);
         for (int i = 0; i < 10; ++i) { std::fprintf(stderr, " %s=%.0f", names[i], acc_ms[i]); acc_ms[i] = 0; }
-        std::fprintf(stderr, " ms\n");
+        double gp, gd, go;
+        npu_gemm_prof_take(gp, gd, go);
+        std::fprintf(stderr, " ms | gemm host-prep=%.0f device=%.0f host-post=%.0f\n", gp, gd, go);
     }
     return true;
 }

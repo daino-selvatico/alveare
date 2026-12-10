@@ -54,6 +54,10 @@ struct KernelSpec {
 //
 // XRT types are kept out of this header (pimpl) so model/weights code need not
 // depend on XRT.
+// ALVEARE_MOE_PROF: host prep / device / host post milliseconds of the flex
+// gemm since the last call (then reset).
+void npu_gemm_prof_take(double& prep_ms, double& dev_ms, double& post_ms);
+
 class NpuRegistry : public ComputeDevice {
 public:
     DeviceType type() const override { return DeviceType::NPU; }

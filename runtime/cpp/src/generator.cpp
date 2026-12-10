@@ -429,7 +429,9 @@ GenerationStats Generator::generate(
     // default path. The batched forward pays a fixed B=16 GEMM cost, so it only
     // wins when a draft is found AND partly accepted (repetitive / structured
     // text); the per-step log prints draft/accepted so the trade-off is visible.
-    bool use_spec = cfg.is_gemma4() && (std::getenv("ALVEARE_NO_SPECULATIVE") == nullptr);
+    // Not on MoE: a verify of k drafts runs k+1 token-by-token forwards there
+    // (small batches are not batched for MoE), so a rejected draft is pure loss.
+    bool use_spec = cfg.is_gemma4() && !cfg.is_moe() && (std::getenv("ALVEARE_NO_SPECULATIVE") == nullptr);
     if (use_spec) {
         auto t0_decode = clock::now();
         const int K_draft = 7;                 // max draft length (fills the B=16 pad)
