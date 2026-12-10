@@ -7,9 +7,7 @@
 #include <cmath>
 #include <algorithm>
 #include <chrono>
-#ifdef _OPENMP
-#include <omp.h>
-#endif
+#include <unistd.h>
 #include "alveare/config.h"
 #include "alveare/bf16.h"
 #include "alveare/weights.h"
@@ -75,9 +73,15 @@ int main(int argc, char** argv) {
             // On the NPU the host threads only do the glue between launches: all
             // 24 SMT threads made the MoE prefill ~1.7x slower than 8 (measured,
             // 1112 tokens: 40 s vs 24 s). OMP_NUM_THREADS still wins.
-#ifdef _OPENMP
-            if (!std::getenv("OMP_NUM_THREADS")) omp_set_num_threads(8);
-#endif
+            // omp_set_num_threads would only cover this thread, not the server's
+            // request threads, and libgomp reads the environment at load: set it
+            // and restart the process (nothing is loaded yet).
+            if (!std::getenv("OMP_NUM_THREADS")) {
+                setenv("OMP_NUM_THREADS", "8", 1);
+                dev.reset();
+                execv("/proc/self/exe", argv);
+                std::perror("execv");   // if it fails, go on with the default
+            }
         }
 
         // Flex gemv check (MoE models): device vs a host Q4 reference on real

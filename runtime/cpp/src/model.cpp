@@ -1090,7 +1090,14 @@ void Model::run_layer_batch(const bf16* x_batch, int nrows, int pos_start,
                             int layer, bf16* out_batch, const float* inp_per_layer) {
     if (config_.is_moe()) {
         static const bool tokenwise = std::getenv("ALVEARE_MOE_TOKENWISE") != nullptr;
-        if (!tokenwise && run_moe_layer_batch(x_batch, nrows, pos_start, layer, out_batch)) return;
+        // Few rows (speculative verify, short tails): the gemm pads every expert's
+        // rows to 16, so token by token on the gemv is faster there.
+        static const int min_rows = [] {
+            const char* e = std::getenv("ALVEARE_MOE_BATCH_MIN_ROWS");
+            return e ? std::atoi(e) : 32;
+        }();
+        if (!tokenwise && nrows >= min_rows &&
+            run_moe_layer_batch(x_batch, nrows, pos_start, layer, out_batch)) return;
         // Fallback: token by token (decode path).
         const int H = config_.hidden_size;
         for (int b = 0; b < nrows; ++b)
