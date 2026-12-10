@@ -136,13 +136,24 @@ int main(int argc, char** argv) {
                 const bool batch_same = std::memcmp(y2.data(), y.data(), N * 2) == 0 &&
                                         std::memcmp(y2.data() + N, y.data(), N * 2) == 0;
                 int diff_calls = 0;
+                auto tg0 = std::chrono::steady_clock::now();
                 for (int it = 0; it < 100; ++it) {
                     dev->run_gemv(N, K, h, x.data(), y2.data());
                     if (std::memcmp(y2.data(), y.data(), N * 2) != 0) ++diff_calls;
                 }
+                const double gv_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tg0).count() / 100;
+                double gv9_ms = 0;
+                {
+                    std::vector<bf16> y9(9 * size_t(N));
+                    std::vector<WeightHandle> h9(9, h);
+                    dev->run_gemv_batch(N, K, h9, x.data(), y9.data());
+                    auto a = std::chrono::steady_clock::now();
+                    for (int it = 0; it < 50; ++it) dev->run_gemv_batch(N, K, h9, x.data(), y9.data());
+                    gv9_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count() / 50;
+                }
                 // gemm jobs (flex gemm when the manifest has it): 37 rows in two
                 // jobs against the gemv reference of each row; then 50 timed calls.
-                double g_rel = 0; int g_nondet = 0; double g_ms = 0;
+                double g_rel = 0; int g_nondet = 0; double g_ms = 0, g1_ms = 0, g10_ms = 0;
                 {
                     const int R1 = 21, R2 = 16;
                     std::vector<bf16> X(size_t(R1 + R2) * K), Y(size_t(R1 + R2) * N), Y2(Y.size()), yr(N);
@@ -168,11 +179,24 @@ int main(int argc, char** argv) {
                         if (std::memcmp(Y2.data(), Y.data(), Y.size() * 2) != 0) ++g_nondet;
                     }
                     g_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 50;
+                    // Per-run cost: one 16-row run vs ten (slope = device time per run).
+                    std::vector<bf16> XB(size_t(160) * K, bf16(0.01f)), YB(size_t(160) * N);
+                    auto timed = [&](int rows) {
+                        dev->run_gemm_jobs(N, K, {{h, XB.data(), rows, YB.data()}});
+                        auto a = std::chrono::steady_clock::now();
+                        for (int it = 0; it < 20; ++it) dev->run_gemm_jobs(N, K, {{h, XB.data(), rows, YB.data()}});
+                        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count() / 20;
+                    };
+                    g1_ms = timed(16); g10_ms = timed(160);
                 }
                 const bool ok = rel < 0.02 && batch_same && diff_calls == 0 && g_rel < 0.02 && g_nondet == 0;
                 fails += !ok;
                 std::printf("FLEX %-24s (%5d x %5d) rel_err=%.5f batch_same=%d nondet=%d/100 | gemm37 rel=%.5f nondet=%d/50 %.2f ms %s\n",
                             c.file.c_str(), N, K, rel, int(batch_same), diff_calls, g_rel, g_nondet, g_ms, ok ? "OK" : "FAIL");
+                const double wmb = double(N) * K / 32 * 18 / 1e6;
+                std::printf("FLEXT %-24s gemv %.3f ms (%.1f GB/s), 9 in one batch %.3f ms | gemm 16 rows %.3f ms, 160 rows %.3f ms -> %.3f ms/run (%.1f GB/s)\n",
+                            c.file.c_str(), gv_ms, wmb / gv_ms, gv9_ms, g1_ms, g10_ms, (g10_ms - g1_ms) / 9,
+                            wmb / std::max((g10_ms - g1_ms) / 9, 1e-6));
                 free_npy(a);
             }
             std::printf(fails ? "FLEX FAIL\n" : "FLEX OK\n");
