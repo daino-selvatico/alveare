@@ -1,4 +1,7 @@
 #include "alveare/model.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "alveare/fused_ops.h"
 #include <algorithm>
 #include <cmath>
@@ -620,6 +623,22 @@ void Model::run_attention_host(const bf16* q_rope, int pos, int layer, bf16* out
         target_layer = is_sliding ? (n_kv_start - 2) : (n_kv_start - 1);
     }
 
+    // Decode at long context: heads in parallel (each thread its own buffers).
+    // Inside an outer parallel loop (batched prefill) this stays serial.
+#ifdef _OPENMP
+    const bool par = size_t(W) * num_heads >= 8192 && !omp_in_parallel();
+#else
+    const bool par = false;
+#endif
+    float* const scores_out = scores_buf;
+    float* const outf_out = out_f;
+    #pragma omp parallel if(par)
+    {
+    std::vector<float> sc_l, of_l;
+    float* scores_buf = scores_out;
+    float* out_f = outf_out;
+    if (par) { sc_l.resize(size_t(W)); of_l.resize(size_t(dim)); scores_buf = sc_l.data(); out_f = of_l.data(); }
+    #pragma omp for schedule(static)
     for (int h = 0; h < num_heads; ++h) {
         int kv_h = h / group_ratio;
         float max_score = -1e9f;
@@ -667,6 +686,7 @@ void Model::run_attention_host(const bf16* q_rope, int pos, int layer, bf16* out
         for (int i = 0; i < dim; ++i) {
             out[h * dim + i] = bf16(out_f[i]);
         }
+    }
     }
 }
 

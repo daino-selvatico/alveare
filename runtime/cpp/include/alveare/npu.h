@@ -36,6 +36,8 @@ struct KernelSpec {
     // k_tile chunk as y[K/k_tile][N] and the host sums them. Any logical (N, K)
     // that rounds up to (N, K) on the (32*m, k_tile) grid runs on it, zero-padded.
     bool flex = false;
+    // flex weight layout: "unit" = every (4m rows, k_tile) block contiguous; "" = row-major
+    std::string wlayout;
     std::string xclbin; // filename, relative to the manifest directory
     std::string insts;  // filename, relative to the manifest directory
 };

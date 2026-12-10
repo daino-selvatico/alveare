@@ -139,9 +139,10 @@ def gemm_q_npu(
             xc = B * k_tile
             xi = 128 if xc % 128 == 0 else 64
             x_tap = TensorAccessPattern((1, B * K), 0, [tpc, kt, xc // xi, xi], [0, xc, xi, 1])
-            w_col_taps = [TensorAccessPattern((N, KB), col * tpc * n_aie_rows * m * KB,
+            ub = n_aie_rows * m * ktb    # "unit" weight layout, as the flex gemv
+            w_col_taps = [TensorAccessPattern((N, KB), col * tpc * kt * ub,
                                               [tpc, kt, n_aie_rows * m, ktb],
-                                              [n_aie_rows * m * KB, ktb, KB, 1])
+                                              [kt * ub, ub, ktb, 1])
                           for col in range(n_aie_cols)]
             yt = n_aie_rows * m * B
             y_col_taps = [TensorAccessPattern((1, kt * N * B), col * tpc * yt,
