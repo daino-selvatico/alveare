@@ -1,5 +1,7 @@
 import sys
 import os
+# Before numpy / torch load their thread pools (see ALVEARE_STT_THREADS below).
+os.environ.setdefault("OMP_NUM_THREADS", os.environ.get("ALVEARE_STT_THREADS", "8"))
 import json
 import time
 import ctypes
@@ -88,13 +90,26 @@ def main():
         import torchaudio
         from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
         
-        torch.set_num_threads(16)
+        # More threads than this slows Whisper down a lot on a busy machine (7 s
+        # of audio: 25 s with 16 threads, 12 s with 8, measured with load ~20).
+        n_threads = int(os.environ.get("ALVEARE_STT_THREADS", "8"))
+        torch.set_num_threads(n_threads)
         
         processor = AutoProcessor.from_pretrained(model_id)
         model = AutoModelForSpeechSeq2Seq.from_pretrained(model_id, torch_dtype=torch.float32, low_cpu_mem_usage=True)
         model.eval()
 
-        if device in ("npu", "gpu"):
+        npu_flex = False
+        if device == "npu":
+            # Flex kernels (kernels/build/whisper-flex): every layer linear and the
+            # vocabulary projection on the NPU, the encoder as batched gemm.
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import whisper_npu
+            try:
+                npu_flex = whisper_npu.offload_whisper(model, log=lambda m: sys.stderr.write(m + "\n")) > 0
+            except Exception as e:
+                sys.stderr.write(f"[WhisperSTT] NPU flex offload failed ({e}), trying the old kernels\n")
+        if device in ("npu", "gpu") and not npu_flex:
             npu_lib = init_npu_lib()
             manifest_path = ROOT_DIR / "kernels" / "build" / "manifest.json"
             if not manifest_path.exists():

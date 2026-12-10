@@ -18,3 +18,4 @@ tests/test_log_redaction.py
 tests/test_kernel_format.py
 tests/test_runtime_headers.py
 tests/test_moe_flex.py
+tests/test_whisper_npu.py

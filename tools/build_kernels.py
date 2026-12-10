@@ -496,6 +496,44 @@ def build_moe(cfg: dict, args) -> None:
     print(f"\nWrote {args.out / 'manifest.json'} with {len(entries)} flex kernels (gemv, gemv_segs, gemm).")
 
 
+# Whisper output projection: the vocabulary runs as WHISPER_VOCAB_TILES equal row
+# tiles (one flex gemv call with the tiles as separate weights; a single 52k-row
+# kernel does not lower).
+WHISPER_VOCAB_TILES = 4
+
+
+def whisper_flex_shapes(d_model: int, ffn: int, vocab: int) -> tuple[list, list]:
+    """(gemv shapes, gemm shapes), padded, of a Whisper model on the flex kernels
+    (runtime/py/whisper_npu.py): attention projections, fc1, fc2 (gemv + gemm:
+    the encoder runs 1500 rows), and the vocabulary tiles (gemv only)."""
+    layer = sorted({flex_pad(d_model, d_model), flex_pad(ffn, d_model), flex_pad(d_model, ffn)})
+    tile = -(-vocab // WHISPER_VOCAB_TILES)
+    return sorted(set(layer) | {flex_pad(tile, d_model)}), layer
+
+
+def build_whisper_flex(spec: str, out: Path, force: bool) -> None:
+    d_model, ffn, vocab = (int(v) for v in spec.split(":"))
+    gemv, gemm = whisper_flex_shapes(d_model, ffn, vocab)
+    out.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for N, K in gemv:
+        insts = out / f"gemvflex_{N}x{K}.insts"
+        canon = out / f"gemv_flex_m{FLEX_M}_kt{FLEX_K_TILE}_q18.xclbin"
+        build = force or not insts.exists() or not canon.exists()
+        print(f"{'Compiling' if build else 'Reusing'} flex gemv {N}x{K} ...")
+        entries.append(compile_gemv_flex(N, K, out, build))
+    for N, K in gemm:
+        insts = out / f"gemmflex_{N}x{K}_b{FLEX_GEMM_B}.insts"
+        canon = out / f"gemm_flex_m{FLEX_M}_b{FLEX_GEMM_B}_kt{FLEX_K_TILE}_q18.xclbin"
+        build = force or not insts.exists() or not canon.exists()
+        print(f"{'Compiling' if build else 'Reusing'} flex gemm {N}x{K} ...")
+        entries.append(compile_gemm_flex(N, K, out, build))
+    manifest = {"model_type": "whisper", "kernel_name": "MLIR_AIE", "opcode": 3,
+                "vocab_tiles": WHISPER_VOCAB_TILES, "kernels": entries}
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    print(f"\nWrote {out / 'manifest.json'} with {len(entries)} flex kernels for Whisper.")
+
+
 def compile_gemm(B: int, N: int, K: int, out: Path, build: bool) -> dict:
     """Entry for gemm (B, N, K); compiled together with its gemv (same `build`)."""
     name = f"gemm_{N}x{K}_b{B}"
@@ -581,7 +619,10 @@ def compile_ffn_fused(H: int, I: int, activation: str, out: Path, force: bool = 
 
 def main():
     ap = argparse.ArgumentParser(description="AOT-harvest NPU kernels for the C++ runtime")
-    ap.add_argument("--weights-dir", required=True, type=Path)
+    ap.add_argument("--weights-dir", type=Path, help="model weights (config.json); not with --whisper-flex")
+    ap.add_argument("--whisper-flex", metavar="D_MODEL:FFN:VOCAB",
+                    help="build the flex kernels of a Whisper model (e.g. 1280:5120:51866 for "
+                         "large-v3-turbo) into --out, for runtime/py/whisper_npu.py")
     ap.add_argument("--out", type=Path, default=ROOT / "kernels" / "build")
     ap.add_argument("--max-batch", type=int, default=16, help="prefill GEMM batch B")
     ap.add_argument("--no-gemm", action="store_true",
@@ -596,6 +637,12 @@ def main():
     import aie.iron as iron
     from aie.iron.device import from_name
     iron.set_current_device(from_name("npu2", n_cols=None))
+
+    if args.whisper_flex:
+        build_whisper_flex(args.whisper_flex, args.out, args.force)
+        return
+    if args.weights_dir is None:
+        ap.error("--weights-dir is required")
 
     cfg = json.loads((args.weights_dir / "config.json").read_text())
     num_layers = cfg.get("num_hidden_layers", 48)
