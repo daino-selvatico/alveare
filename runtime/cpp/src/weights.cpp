@@ -148,13 +148,52 @@ static void load_moe_layer(const std::string& dir, const ModelConfig& config,
     };
     const bool is_sliding = (l + 1) % config.sliding_pattern_period != 0;
     int N = 0, K = 0;
-    lw.w_q = mat("attn_q", N, K);
-    lw.w_k = mat("attn_k", N, K);
-    if (is_sliding) lw.w_v = mat("attn_v", N, K);   // global layers: V = K
+    // Q, K, V as ONE weight (rows concatenated; global layers have no V: V = K),
+    // so attention input is one device launch (model.cpp slices q/k/v).
+    {
+        std::vector<uint8_t> qkv;
+        int rows = 0, Kq = 0, nq = 0, nk = 0;
+        for (const char* name : {"attn_q", "attn_k", "attn_v"}) {
+            if (!is_sliding && std::string(name) == "attn_v") break;
+            NpyArray a = load_npy(pre + name + ".weight_packed.npy");
+            const int r = int(a.shape[0]);
+            Kq = int(a.shape[1] / 20 * 32);
+            const auto* p = static_cast<const uint8_t*>(a.data);
+            qkv.insert(qkv.end(), p, p + a.data_size);
+            if (rows == 0) nq = r; else if (nk == 0) nk = r;
+            rows += r;
+            free_npy(a);
+        }
+        lw.w_qkv = reg.create_gemv_weight(rows, Kq, qkv.data(), qkv.size());
+        lw.n_qkv = rows; lw.n_q = nq; lw.n_kv = nk;
+    }
     lw.w_o = mat("attn_output", N, K);
-    lw.w_gate = mat("ffn_gate", N, K);
-    lw.w_up = mat("ffn_up", N, K);
-    lw.w_down = mat("ffn_down", N, K);
+
+    // Shared expert: gate++up (2I, H) and down (H, I).
+    NpyArray g = load_npy(pre + "ffn_gate.weight_packed.npy");
+    NpyArray u = load_npy(pre + "ffn_up.weight_packed.npy");
+    NpyArray d = load_npy(pre + "ffn_down.weight_packed.npy");
+    const int I = int(g.shape[0]), H = int(g.shape[1] / 20 * 32);
+    const int Ie = config.moe_intermediate_size;
+    if (Ie > 0 && (2 * I) % (2 * Ie) == 0 && I % Ie == 0 && int(d.shape[0]) == H) {
+        std::vector<uint8_t> gu(static_cast<const uint8_t*>(g.data), static_cast<const uint8_t*>(g.data) + g.data_size);
+        gu.insert(gu.end(), static_cast<const uint8_t*>(u.data), static_cast<const uint8_t*>(u.data) + u.data_size);
+        const size_t tile = size_t(2 * Ie) * (H / 32) * 20;
+        for (size_t off = 0; off < gu.size(); off += tile)
+            lw.shared_gu_tiles.push_back(reg.create_gemv_weight(2 * Ie, H, gu.data() + off, tile));
+        const size_t row = size_t(I / 32) * 20, crow = size_t(Ie / 32) * 20;
+        std::vector<uint8_t> chunk(size_t(H) * crow);
+        for (int c = 0; c < I / Ie; ++c) {
+            for (int r = 0; r < H; ++r)
+                std::memcpy(chunk.data() + r * crow, static_cast<const uint8_t*>(d.data) + r * row + c * crow, crow);
+            lw.shared_down_chunks.push_back(reg.create_gemv_weight(H, Ie, chunk.data(), chunk.size()));
+        }
+    } else {
+        lw.w_gate = reg.create_gemv_weight(I, H, g.data, g.data_size);
+        lw.w_up = reg.create_gemv_weight(I, H, u.data, u.data_size);
+        lw.w_down = reg.create_gemv_weight(H, I, d.data, d.data_size);
+    }
+    free_npy(g); free_npy(u); free_npy(d);
 
     lw.router_w = load_float_npy(pre + "ffn_gate_inp.weight.npy");
     lw.router_scale = load_float_npy(pre + "ffn_gate_inp.scale.npy");

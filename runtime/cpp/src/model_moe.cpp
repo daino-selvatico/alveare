@@ -38,13 +38,16 @@ void Model::run_moe_ffn(const LayerWeights& lw, int layer, bf16* out) {
     m.logits.resize(E);
     m.xe.resize(H);
 
-    // 1. Shared expert (dense FFN) on x_norm2 = ffn_norm(h).
-    reg_.run_gemv(I, H, lw.w_gate, scratch_.x_norm2.data(), m.gu.data());
-    reg_.run_gemv(I, H, lw.w_up, scratch_.x_norm2.data(), m.gu.data() + I);
-    run_fast_geglu_avx2(m.gu.data(), m.act.data(), I);
-    reg_.run_gemv(H, I, lw.w_down, m.act.data(), m.y.data());
-    for (int i = 0; i < H; ++i) m.tmp[i] = m.y[i].to_float();
-    rmsnorm_f(m.tmp.data(), lw.post_ffw_norm_1.data(), m.shared.data(), H, eps);
+    const bool fused = !lw.shared_gu_tiles.empty();
+    if (!fused) {
+        // Shared expert (dense FFN) on x_norm2 = ffn_norm(h), as separate gemvs.
+        reg_.run_gemv(I, H, lw.w_gate, scratch_.x_norm2.data(), m.gu.data());
+        reg_.run_gemv(I, H, lw.w_up, scratch_.x_norm2.data(), m.gu.data() + I);
+        run_fast_geglu_avx2(m.gu.data(), m.act.data(), I);
+        reg_.run_gemv(H, I, lw.w_down, m.act.data(), m.y.data());
+        for (int i = 0; i < H; ++i) m.tmp[i] = m.y[i].to_float();
+        rmsnorm_f(m.tmp.data(), lw.post_ffw_norm_1.data(), m.shared.data(), H, eps);
+    }
 
     // 2. Router (CPU, f32).
     for (int i = 0; i < H; ++i) m.hf[i] = scratch_.x_post_attn[i].to_float();
@@ -73,18 +76,42 @@ void Model::run_moe_ffn(const LayerWeights& lw, int layer, bf16* out) {
     // 3. Routed experts on pre_ffw_norm_2(h).
     rmsnorm_f(m.hf.data(), lw.pre_ffw_norm_2.data(), m.tmp.data(), H, eps);
     for (int i = 0; i < H; ++i) m.xe[i] = bf16(m.tmp[i]);
-    m.sel_gu.clear(); m.sel_down.clear();
+    // One device batch for the routed experts AND (when fused) the shared
+    // expert: its gate++up rows are tiles of the experts' (2*Ie, H) shape and its
+    // down is K-chunks of the experts' (H, Ie) shape.
+    const int ns_gu = fused ? int(lw.shared_gu_tiles.size()) : 0;
+    const int ns_dn = fused ? int(lw.shared_down_chunks.size()) : 0;
+    m.sel_gu.clear(); m.sel_down.clear(); m.act_in.clear();
+    std::vector<const void*> x_in;
     for (int k = 0; k < TOPK; ++k) {
         m.sel_gu.push_back(lw.exp_gate_up[m.order[k]]);
         m.sel_down.push_back(lw.exp_down[m.order[k]]);
+        x_in.push_back(m.xe.data());
     }
-    reg_.run_gemv_batch(2 * Ie, H, m.sel_gu, m.xe.data(), m.gu.data());
-    m.act_in.resize(TOPK);
+    for (int t = 0; t < ns_gu; ++t) { m.sel_gu.push_back(lw.shared_gu_tiles[t]); x_in.push_back(scratch_.x_norm2.data()); }
+    for (int c = 0; c < ns_dn; ++c) m.sel_down.push_back(lw.shared_down_chunks[c]);
+    m.gu.resize(m.sel_gu.size() * size_t(2 * Ie));
+    m.act.resize(size_t(TOPK) * Ie + size_t(I));
+    m.y.resize(m.sel_down.size() * size_t(H));
+    reg_.run_gemv_multi_in_batch(2 * Ie, H, m.sel_gu, x_in, m.gu.data());
     for (int k = 0; k < TOPK; ++k) {
         run_fast_geglu_avx2(m.gu.data() + size_t(k) * 2 * Ie, m.act.data() + size_t(k) * Ie, Ie);
-        m.act_in[k] = m.act.data() + size_t(k) * Ie;
+        m.act_in.push_back(m.act.data() + size_t(k) * Ie);
+    }
+    if (fused) {
+        bf16* sact = m.act.data() + size_t(TOPK) * Ie;   // shared act (I), gate++up at gu[TOPK*2Ie]
+        run_fast_geglu_avx2(m.gu.data() + size_t(TOPK) * 2 * Ie, sact, I);
+        for (int c = 0; c < ns_dn; ++c) m.act_in.push_back(sact + size_t(c) * Ie);
     }
     reg_.run_gemv_multi_in_batch(H, Ie, m.sel_down, m.act_in, m.y.data());
+    if (fused) {
+        std::fill(m.tmp.begin(), m.tmp.end(), 0.0f);
+        for (int c = 0; c < ns_dn; ++c) {
+            const bf16* y = m.y.data() + size_t(TOPK + c) * H;
+            for (int i = 0; i < H; ++i) m.tmp[i] += y[i].to_float();
+        }
+        rmsnorm_f(m.tmp.data(), lw.post_ffw_norm_1.data(), m.shared.data(), H, eps);
+    }
     std::fill(m.acc.begin(), m.acc.end(), 0.0f);
     for (int k = 0; k < TOPK; ++k) {
         const int e = m.order[k];

@@ -90,6 +90,11 @@ struct LayerWeights {
     std::vector<WeightHandle> exp_gate_up;    // E weights of (2*I_e, H): gate rows, then up rows
     std::vector<WeightHandle> exp_down;       // E weights of (H, I_e)
     std::vector<float> exp_down_scale;        // (E) per-expert output scale
+    // Shared expert re-cut to the routed experts' shapes so it runs in the same
+    // device batch: gate++up rows as tiles of (2*I_e, H), down as K-chunks of
+    // (H, I_e). Empty when the shapes do not divide (then w_gate/w_up/w_down).
+    std::vector<WeightHandle> shared_gu_tiles;
+    std::vector<WeightHandle> shared_down_chunks;
     std::vector<float> pre_ffw_norm_2;
     std::vector<float> post_ffw_norm_1;
     std::vector<float> post_ffw_norm_2;

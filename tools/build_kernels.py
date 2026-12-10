@@ -364,6 +364,8 @@ def moe_flex_shapes(cfg: dict) -> list[tuple[int, int]]:
     nh, hd, hdg = cfg["num_attention_heads"], cfg["head_dim"], cfg.get("head_dim_global", cfg["head_dim"])
     kv, kvg = cfg["num_key_value_heads"], cfg.get("num_key_value_heads_global", 1)
     logical = {
+        (nh * hd + 2 * kv * hd, H),           # fused q+k+v (sliding)
+        (nh * hdg + kvg * hdg, H),            # fused q+k (global: V = K)
         (nh * hd, H), (nh * hdg, H),          # q (sliding, global)
         (kv * hd, H), (kvg * hdg, H),         # k / v
         (H, nh * hd), (H, nh * hdg),          # attn out
