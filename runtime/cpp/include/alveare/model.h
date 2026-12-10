@@ -107,9 +107,14 @@ private:
     void run_rope_cpu_llama(const bf16* x, int pos, int num_heads, bf16* out);
     void run_rope_cpu_gemma(const bf16* x, int pos, float base_freq, int num_heads, bf16* out);
     void run_attention_host(const bf16* q_rope, int pos, int layer, bf16* out);
+    void run_attention_host(const bf16* q_rope, int pos, int layer, bf16* out,
+                            float* scores_buf, float* out_f);
 
     // gemma-4-26B-A4B FFN (shared dense expert + routed experts), see model_moe.cpp.
     void run_moe_ffn(const LayerWeights& lw, int layer, bf16* out);
+    // Prefill of T rows of a MoE layer: every matmul as batched gemm jobs, the
+    // routed experts grouped by expert. False if the layer needs the per-token path.
+    bool run_moe_layer_batch(const bf16* x, int T, int pos0, int layer, bf16* out);
     struct MoeScratch {
         std::vector<bf16> gu, act, y, xe;
         std::vector<float> hf, tmp, acc, shared, logits;

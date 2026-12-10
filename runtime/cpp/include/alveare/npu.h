@@ -113,6 +113,10 @@ public:
     // host `packed` (nbytes) into a reused scratch device BO instead of coming
     // from a resident handle. For prefill of weights we keep host-resident (the
     // FFN gate/up/down, which stay device-resident only in fused form for decode).
+    // Flex gemm (B rows per run, N/K at runtime) on flex weights when the
+    // manifest has a gemm entry for their padded shape; else the gemv default.
+    void run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) override;
+
     void run_gemm_streamed(int B, int N, int K, const void* packed, size_t nbytes,
                            const void* x_bf16, void* y_bf16) override;
 

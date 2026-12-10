@@ -529,6 +529,107 @@ void NpuRegistry::run_gemv_flex(int N, int K, const std::vector<WeightHandle>& w
     }
 }
 
+// Host threads for the flex gemm pre/post-processing. More is slower: with all
+// 24 hardware threads a 3-run call took 18 ms instead of 1.5 (ALVEARE_GEMM_THREADS).
+static int gemm_host_threads() {
+    static const int n = [] { const char* e = std::getenv("ALVEARE_GEMM_THREADS"); return e ? std::max(1, std::atoi(e)) : 6; }();
+    return n;
+}
+
+void NpuRegistry::run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) {
+    if (jobs.empty()) return;
+    for (const GemmJob& j : jobs)
+        if (j.w >= impl_->weights.size()) throw std::runtime_error("npu: invalid weight handle");
+    const ResidentWeight& r0 = impl_->weights[jobs[0].w];
+    const KernelSpec* g = nullptr;
+    if (r0.flex)
+        for (const auto& s : impl_->specs)
+            if (s.kind == "gemm" && s.flex && s.N == r0.Np && s.K == r0.Kp) { g = &s; break; }
+    static const bool off = std::getenv("ALVEARE_NO_GEMM_FLEX") != nullptr;
+    if (!g || off) { ComputeDevice::run_gemm_jobs(N, K, jobs); return; }
+    prof::ScopedTimer _prof_timer(nullptr);
+    const int Np = r0.Np, Kp = r0.Kp, B = g->B;
+    for (const GemmJob& j : jobs) {
+        const ResidentWeight& rw = impl_->weights[j.w];
+        if (!rw.flex || rw.N != N || rw.K != K || rw.Np != Np || rw.Kp != Kp || rw.qblk != g->qblk)
+            throw std::runtime_error("npu: flex gemm weight/shape mismatch");
+    }
+    LoadedKernel& lk = impl_->ensure_loaded("gemm", Np, Kp, B);
+    const int kt = Kp / g->k_tile;
+    const size_t in_bytes = size_t(B) * Kp * 2, out_bytes = size_t(kt) * Np * B * sizeof(float);
+
+    struct Run { size_t job; int row0, nrows; };
+    std::vector<Run> plan;
+    for (size_t i = 0; i < jobs.size(); ++i)
+        for (int r = 0; r < jobs[i].rows; r += B)
+            plan.push_back({i, r, std::min(B, jobs[i].rows - r)});
+    // Runs go out in waves (bounded host buffers and command queue).
+    const size_t wave = 32;
+    while (lk.x_bos.size() < std::min(wave, plan.size()))
+        lk.x_bos.emplace_back(impl_->device, in_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(4));
+    while (lk.y_bos.size() < std::min(wave, plan.size()))
+        lk.y_bos.emplace_back(impl_->device, out_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(5));
+    for (size_t w0 = 0; w0 < plan.size(); w0 += wave) {
+        const size_t nw = std::min(wave, plan.size() - w0);
+        // Host side in parallel: pad + tile x of every run of the wave.
+        #pragma omp parallel num_threads(int(std::min<size_t>(nw, gemm_host_threads())))
+        {
+            std::vector<uint16_t> xpad(size_t(B) * Kp);
+            #pragma omp for schedule(static)
+            for (long q = 0; q < long(nw); ++q) {
+                const Run& p = plan[w0 + q];
+                const GemmJob& j = jobs[p.job];
+                std::fill(xpad.begin(), xpad.end(), uint16_t(0));
+                for (int r = 0; r < p.nrows; ++r)
+                    std::memcpy(&xpad[size_t(r) * Kp],
+                                static_cast<const uint16_t*>(j.x) + size_t(p.row0 + r) * K, size_t(K) * 2);
+                gemm_v2_tile_x(xpad.data(), B, Kp, g->k_tile, lk.x_bos[q].map<uint16_t*>());
+                lk.x_bos[q].sync(XCL_BO_SYNC_BO_TO_DEVICE, in_bytes, 0);
+                arm_output(lk.y_bos[q], out_bytes);
+            }
+        }
+        std::vector<xrt::run> runs;
+        runs.reserve(nw);
+        for (size_t q = 0; q < nw; ++q)
+            runs.push_back(lk.kernel(impl_->opcode, lk.instr, lk.ninstr, impl_->weights[jobs[plan[w0 + q].job].w].bo,
+                                     lk.x_bos[q], lk.y_bos[q]));
+        for (auto& r : runs) r.wait();
+        // Sum the kt partials (same C-tile layout per chunk: a contiguous add),
+        // then untile into the job's bf16 rows.
+        const int m = g->m, NBB = B / 8;
+        #pragma omp parallel num_threads(int(std::min<size_t>(nw, gemm_host_threads())))
+        {
+            std::vector<float> acc(size_t(Np) * B);
+            #pragma omp for schedule(static)
+            for (long q = 0; q < long(nw); ++q) {
+                const Run& p = plan[w0 + q];
+                const GemmJob& j = jobs[p.job];
+                collect_output(lk.y_bos[q], out_bytes, 4, "gemm flex");
+                const float* yp = lk.y_bos[q].map<const float*>();
+                const size_t cs = size_t(Np) * B;
+                std::memcpy(acc.data(), yp, cs * sizeof(float));
+                for (int c = 1; c < kt; ++c) {
+                    const float* yc = yp + size_t(c) * cs;
+                    for (size_t i = 0; i < cs; ++i) acc[i] += yc[i];
+                }
+                uint16_t* dst = static_cast<uint16_t*>(j.y);
+                size_t idx = 0;
+                for (int gi = 0; gi < Np / m; ++gi)
+                    for (int mi = 0; mi < m / 8; ++mi)
+                        for (int bb = 0; bb < NBB; ++bb)
+                            for (int t = 0; t < 8; ++t) {
+                                const int n = gi * m + mi * 8 + t;
+                                for (int bl = 0; bl < 8; ++bl, ++idx) {
+                                    const int b = bb * 8 + bl;
+                                    if (n < N && b < p.nrows)
+                                        dst[size_t(p.row0 + b) * N + n] = bf16(acc[idx]).v;
+                                }
+                            }
+            }
+        }
+    }
+}
+
 void NpuRegistry::run_gemv(int N, int K, WeightHandle w, const void* x_bf16,
                            void* y_bf16) {
     if (w < impl_->weights.size() && impl_->weights[w].flex) {

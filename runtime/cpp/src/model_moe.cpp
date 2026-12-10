@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <numeric>
+#include <chrono>
 
 namespace alveare {
 
@@ -139,6 +140,208 @@ void Model::run_moe_ffn(const LayerWeights& lw, int layer, bf16* out) {
         p3("ffn_mlp", [&](int i) { return double(m.shared[i]); });
         p3("ffn_moe", [&](int i) { return double(m.tmp[i]); });
     }
+}
+
+
+bool Model::run_moe_layer_batch(const bf16* x, int T, int pos0, int layer, bf16* out) {
+    const LayerWeights& lw = weights_.layers[layer];
+    if (T <= 0 || lw.shared_gu_tiles.empty() || lw.w_qkv == kInvalidWeight ||
+        config_.shared_kv_layers != 0 || config_.per_layer_input > 0)
+        return false;
+    const int H = config_.hidden_size;
+    const int I = config_.intermediate_size;
+    const int E = config_.num_experts;
+    const int TOPK = config_.num_experts_per_tok;
+    const int Ie = config_.moe_intermediate_size;
+    const float eps = config_.rms_norm_eps;
+    const bool is_sliding = (layer + 1) % config_.sliding_pattern_period != 0;
+    const int hd = is_sliding ? config_.head_dim : config_.head_dim_global;
+    const int nh = config_.num_attention_heads;
+    const int nkv = is_sliding ? config_.num_key_value_heads : config_.num_key_value_heads_global;
+    const int Nq = nh * hd, Nkv = nkv * hd;
+    const int nqkv = lw.n_qkv;
+    const size_t TH = size_t(T) * H;
+
+    static const bool prof = std::getenv("ALVEARE_MOE_PROF") != nullptr;
+    static double acc_ms[16] = {0};
+    static const char* names[] = {"qkv","rope","attn","o","router","group","gu","geglu","down","combine"};
+    auto tp = std::chrono::steady_clock::now();
+    int stage = 0;
+    auto mark = [&] {
+        if (!prof) return;
+        auto n = std::chrono::steady_clock::now();
+        acc_ms[stage++] += std::chrono::duration<double, std::milli>(n - tp).count();
+        tp = n;
+    };
+    // 1-2. Input norm, fused QKV.
+    std::vector<bf16> xn(TH), qkv(size_t(T) * nqkv);
+    #pragma omp parallel for schedule(static)
+    for (int t = 0; t < T; ++t)
+        run_rmsnorm_avx2(x + size_t(t) * H, lw.attn_norm.empty() ? nullptr : lw.attn_norm.data(),
+                         &xn[size_t(t) * H], H, eps);
+    reg_.run_gemm_jobs(nqkv, H, {{lw.w_qkv, xn.data(), T, qkv.data()}});
+
+    mark();
+    // 3-5. q/k/v norms, RoPE, KV cache (global layers: V = K before its norm).
+    std::vector<bf16> q(size_t(T) * Nq), k(size_t(T) * Nkv), v(size_t(T) * Nkv);
+    std::vector<bf16> qr(size_t(T) * Nq), kr(size_t(T) * Nkv);
+    const float base = is_sliding ? 10000.0f : 1000000.0f;
+    const int max_seq = config_.max_position_embeddings;
+    #pragma omp parallel for schedule(static)
+    for (int t = 0; t < T; ++t) {
+        const bf16* row = &qkv[size_t(t) * nqkv];
+        bf16* qt = &q[size_t(t) * Nq]; bf16* kt = &k[size_t(t) * Nkv]; bf16* vt = &v[size_t(t) * Nkv];
+        std::memcpy(qt, row, size_t(Nq) * 2);
+        std::memcpy(kt, row + Nq, size_t(Nkv) * 2);
+        std::memcpy(vt, is_sliding ? row + Nq + Nkv : row + Nq, size_t(Nkv) * 2);
+        run_multihead_rmsnorm_avx2(qt, lw.q_norm.empty() ? nullptr : lw.q_norm.data(), nh, hd, eps);
+        run_multihead_rmsnorm_avx2(kt, lw.k_norm.empty() ? nullptr : lw.k_norm.data(), nkv, hd, eps);
+        run_multihead_rmsnorm_avx2(vt, nullptr, nkv, hd, eps);
+        run_rope_cpu_gemma(qt, pos0 + t, base, nh, &qr[size_t(t) * Nq]);
+        run_rope_cpu_gemma(kt, pos0 + t, base, nkv, &kr[size_t(t) * Nkv]);
+        for (int h = 0; h < nkv; ++h) {
+            const size_t idx = (size_t(h) * max_seq + pos0 + t) * hd;
+            std::memcpy(&k_caches_[layer][idx], &kr[size_t(t) * Nkv + size_t(h) * hd], size_t(hd) * 2);
+            std::memcpy(&v_caches_[layer][idx], &vt[size_t(h) * hd], size_t(hd) * 2);
+        }
+    }
+
+    mark();
+    // 6-7. Attention (per row, causal on the cache), output projection.
+    std::vector<bf16> ao(size_t(T) * Nq), proj(TH);
+    #pragma omp parallel
+    {
+        std::vector<float> sc(size_t(pos0 + T) + 1), of(2 * size_t(std::max(config_.head_dim, config_.head_dim_global)));
+        #pragma omp for schedule(dynamic, 4)
+        for (int t = 0; t < T; ++t)
+            run_attention_host(&qr[size_t(t) * Nq], pos0 + t, layer, &ao[size_t(t) * Nq], sc.data(), of.data());
+    }
+    mark();
+    reg_.run_gemm_jobs(H, Nq, {{lw.w_o, ao.data(), T, proj.data()}});
+
+    mark();
+    // 8-9. Post-attention norm + residual (h), pre-FFN norm (x2, shared expert input).
+    std::vector<bf16> h(TH), x2(TH), xe(TH);
+    std::vector<int> top(size_t(T) * TOPK);
+    std::vector<float> topw(size_t(T) * TOPK);
+    const float inv_sqrt_h = 1.0f / std::sqrt(float(H));
+    #pragma omp parallel for schedule(static)
+    for (int t = 0; t < T; ++t) {
+        run_fused_residual_and_norm_avx2(x + size_t(t) * H, &proj[size_t(t) * H],
+            lw.post_attention_norm.empty() ? nullptr : lw.post_attention_norm.data(),
+            lw.ffn_norm.empty() ? nullptr : lw.ffn_norm.data(),
+            &h[size_t(t) * H], &x2[size_t(t) * H], H, eps);
+        // Router (as run_moe_ffn) and the experts' input pre_ffw_norm_2(h).
+        std::vector<float> hf(H), tmp(H), logits(E);
+        std::vector<int> order(E);
+        for (int i = 0; i < H; ++i) hf[i] = h[size_t(t) * H + i].to_float();
+        rmsnorm_f(hf.data(), nullptr, tmp.data(), H, eps);
+        for (int i = 0; i < H; ++i) tmp[i] *= inv_sqrt_h * lw.router_scale[i];
+        for (int e = 0; e < E; ++e) {
+            const float* w = &lw.router_w[size_t(e) * H];
+            float s = 0.0f;
+            for (int i = 0; i < H; ++i) s += w[i] * tmp[i];
+            logits[e] = s;
+        }
+        const float mx = *std::max_element(logits.begin(), logits.end());
+        float z = 0.0f;
+        for (int e = 0; e < E; ++e) { logits[e] = std::exp(logits[e] - mx); z += logits[e]; }
+        for (int e = 0; e < E; ++e) logits[e] /= z;
+        std::iota(order.begin(), order.end(), 0);
+        std::partial_sort(order.begin(), order.begin() + TOPK, order.end(),
+                          [&](int a, int b) { return logits[a] > logits[b]; });
+        float wsum = 0.0f;
+        for (int j = 0; j < TOPK; ++j) wsum += logits[order[j]];
+        wsum = std::max(wsum, 6.103515625e-5f);
+        for (int j = 0; j < TOPK; ++j) {
+            top[size_t(t) * TOPK + j] = order[j];
+            topw[size_t(t) * TOPK + j] = logits[order[j]] / wsum * lw.exp_down_scale[order[j]];
+        }
+        rmsnorm_f(hf.data(), lw.pre_ffw_norm_2.data(), tmp.data(), H, eps);
+        for (int i = 0; i < H; ++i) xe[size_t(t) * H + i] = bf16(tmp[i]);
+    }
+
+    mark();
+    // 10. Experts grouped by expert: slot (t, j) -> row of its expert's job.
+    std::vector<std::vector<int>> rows_of(E);
+    for (int t = 0; t < T; ++t)
+        for (int j = 0; j < TOPK; ++j) rows_of[top[size_t(t) * TOPK + j]].push_back(t * TOPK + j);
+    const int ns_gu = int(lw.shared_gu_tiles.size()), ns_dn = int(lw.shared_down_chunks.size());
+    const size_t NS = size_t(T) * TOPK;              // routed (token, expert) pairs
+    std::vector<bf16> xg(NS * H), gu(NS * 2 * Ie), act(NS * Ie), yd(NS * H);
+    std::vector<bf16> sgu(size_t(ns_gu) * T * 2 * Ie), sact(size_t(T) * I), sact_c(size_t(ns_dn) * T * Ie),
+        sy(size_t(ns_dn) * TH);
+    std::vector<int> slot_row(NS);                   // (t*TOPK+j) -> packed row
+    std::vector<GemmJob> jgu, jdn;
+    size_t r0 = 0;
+    for (int e = 0; e < E; ++e) {
+        const auto& L = rows_of[e];
+        if (L.empty()) continue;
+        for (size_t i = 0; i < L.size(); ++i) {
+            slot_row[L[i]] = int(r0 + i);
+            std::memcpy(&xg[(r0 + i) * H], &xe[size_t(L[i] / TOPK) * H], size_t(H) * 2);
+        }
+        const int n = int(L.size());
+        jgu.push_back({lw.exp_gate_up[e], &xg[r0 * H], n, &gu[r0 * 2 * Ie]});
+        jdn.push_back({lw.exp_down[e], &act[r0 * Ie], n, &yd[r0 * H]});
+        r0 += L.size();
+    }
+    for (int c = 0; c < ns_gu; ++c)
+        jgu.push_back({lw.shared_gu_tiles[c], x2.data(), T, &sgu[size_t(c) * T * 2 * Ie]});
+    for (int c = 0; c < ns_dn; ++c)
+        jdn.push_back({lw.shared_down_chunks[c], &sact_c[size_t(c) * T * Ie], T, &sy[size_t(c) * TH]});
+
+    mark();
+    reg_.run_gemm_jobs(2 * Ie, H, jgu);
+    mark();
+    #pragma omp parallel for schedule(static)
+    for (long r = 0; r < long(NS); ++r)
+        run_fast_geglu_avx2(&gu[size_t(r) * 2 * Ie], &act[size_t(r) * Ie], Ie);
+    #pragma omp parallel for schedule(static)
+    for (int t = 0; t < T; ++t) {
+        // shared gate++up of row t is the concatenation of its tile outputs
+        std::vector<bf16> g2(size_t(2) * I);
+        for (int c = 0; c < ns_gu; ++c)
+            std::memcpy(&g2[size_t(c) * 2 * Ie], &sgu[(size_t(c) * T + t) * 2 * Ie], size_t(2 * Ie) * 2);
+        run_fast_geglu_avx2(g2.data(), &sact[size_t(t) * I], I);
+        for (int c = 0; c < ns_dn; ++c)
+            std::memcpy(&sact_c[(size_t(c) * T + t) * Ie], &sact[size_t(t) * I + size_t(c) * Ie], size_t(Ie) * 2);
+    }
+    mark();
+    reg_.run_gemm_jobs(H, Ie, jdn);
+
+    mark();
+    // 11-13. shared + moe, post_ffw_norm, residual, layer output scale.
+    const float oscale = lw.output_scale;
+    #pragma omp parallel for schedule(static)
+    for (int t = 0; t < T; ++t) {
+        std::vector<float> acc(H, 0.0f), mo(H), sh(H), shs(H, 0.0f);
+        std::vector<bf16> ffn(H), dn(H);
+        for (int j = 0; j < TOPK; ++j) {
+            const float w = topw[size_t(t) * TOPK + j];
+            const bf16* y = &yd[size_t(slot_row[t * TOPK + j]) * H];
+            for (int i = 0; i < H; ++i) acc[i] += w * y[i].to_float();
+        }
+        rmsnorm_f(acc.data(), lw.post_ffw_norm_2.data(), mo.data(), H, eps);
+        for (int c = 0; c < ns_dn; ++c) {
+            const bf16* y = &sy[size_t(c) * TH + size_t(t) * H];
+            for (int i = 0; i < H; ++i) shs[i] += y[i].to_float();
+        }
+        rmsnorm_f(shs.data(), lw.post_ffw_norm_1.data(), sh.data(), H, eps);
+        for (int i = 0; i < H; ++i) ffn[i] = bf16(sh[i] + mo[i]);
+        run_rmsnorm_avx2(ffn.data(), lw.post_ffw_norm.empty() ? nullptr : lw.post_ffw_norm.data(), dn.data(), H, eps);
+        for (int i = 0; i < H; ++i) {
+            const bf16 xp = bf16(h[size_t(t) * H + i].to_float() + dn[i].to_float());
+            out[size_t(t) * H + i] = bf16(xp.to_float() * oscale);
+        }
+    }
+    mark();
+    if (prof && layer == config_.num_hidden_layers - 1) {
+        std::fprintf(stderr, "[moe-prefill-prof] T=%d", T);
+        for (int i = 0; i < 10; ++i) { std::fprintf(stderr, " %s=%.0f", names[i], acc_ms[i]); acc_ms[i] = 0; }
+        std::fprintf(stderr, " ms\n");
+    }
+    return true;
 }
 
 }  // namespace alveare

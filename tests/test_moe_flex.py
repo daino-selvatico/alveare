@@ -45,11 +45,18 @@ def test_moe_build_shares_one_context_and_reuses(bk, monkeypatch, tmp_path):
     (w / "config.json").write_text(json.dumps(CFG_26B))
     monkeypatch.setattr(bk, "_device_config_signature", lambda _x: "same")
     _run(bk, monkeypatch, "--weights-dir", str(w), "--out", str(out))
-    m = _manifest(out)
-    assert len(m) == len(bk.moe_flex_shapes(CFG_26B))
-    assert {e["xclbin"] for e in m.values()} == {"gemv_flex_m16_kt704_q18.xclbin"}
-    assert all(e["flex"] and e["qblk"] == 18 and e["k_tile"] == 704 for e in m.values())
-    assert not list(out.glob("gemvflex_*.xclbin"))     # only the shared xclbin stays
+    m = list(json.loads((out / "manifest.json").read_text())["kernels"])
+    shapes = bk.moe_flex_shapes(CFG_26B)
+    gemv = [e for e in m if e["kind"] == "gemv"]
+    gemm = [e for e in m if e["kind"] == "gemm"]
+    assert len(gemv) == len(shapes)
+    # prefill: a flex gemm for every shape but the LM head, on the same padded weights
+    assert {(e["N"], e["K"]) for e in gemm} == {s for s in shapes if s[0] != 16384}
+    assert {e["xclbin"] for e in gemv} == {"gemv_flex_m16_kt704_q18.xclbin"}
+    assert {e["xclbin"] for e in gemm} == {"gemm_flex_m16_b16_kt704_q18.xclbin"}
+    assert all(e["flex"] and e["qblk"] == 18 and e["k_tile"] == 704 for e in m)
+    assert all(e["B"] == 16 and e["layout"] == "v2" for e in gemm)
+    assert not list(out.glob("gemvflex_*.xclbin")) and not list(out.glob("gemmflex_*.xclbin"))
     bk.compiled.clear()
     _run(bk, monkeypatch, "--weights-dir", str(w), "--out", str(out))
     assert bk.compiled == []

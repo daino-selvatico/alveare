@@ -7,6 +7,9 @@
 #include <cmath>
 #include <algorithm>
 #include <chrono>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "alveare/config.h"
 #include "alveare/bf16.h"
 #include "alveare/weights.h"
@@ -69,6 +72,12 @@ int main(int argc, char** argv) {
         } else {
             std::cout << "Initializing NPU Registry with manifest: " << manifest_path << "\n";
             dev = std::make_unique<NpuRegistry>(manifest_path);
+            // On the NPU the host threads only do the glue between launches: all
+            // 24 SMT threads made the MoE prefill ~1.7x slower than 8 (measured,
+            // 1112 tokens: 40 s vs 24 s). OMP_NUM_THREADS still wins.
+#ifdef _OPENMP
+            if (!std::getenv("OMP_NUM_THREADS")) omp_set_num_threads(8);
+#endif
         }
 
         // Flex gemv check (MoE models): device vs a host Q4 reference on real
@@ -127,10 +136,39 @@ int main(int argc, char** argv) {
                     dev->run_gemv(N, K, h, x.data(), y2.data());
                     if (std::memcmp(y2.data(), y.data(), N * 2) != 0) ++diff_calls;
                 }
-                const bool ok = rel < 0.02 && batch_same && diff_calls == 0;
+                // gemm jobs (flex gemm when the manifest has it): 37 rows in two
+                // jobs against the gemv reference of each row; then 50 timed calls.
+                double g_rel = 0; int g_nondet = 0; double g_ms = 0;
+                {
+                    const int R1 = 21, R2 = 16;
+                    std::vector<bf16> X(size_t(R1 + R2) * K), Y(size_t(R1 + R2) * N), Y2(Y.size()), yr(N);
+                    for (auto& v : X) { seed = seed * 1664525u + 1013904223u; v = bf16(((seed >> 8) & 0xFFFF) / 65536.0f * 2 - 1); }
+                    std::vector<GemmJob> jobs = {{h, X.data(), R1, Y.data()},
+                                                 {h, X.data() + size_t(R1) * K, R2, Y.data() + size_t(R1) * N}};
+                    dev->run_gemm_jobs(N, K, jobs);
+                    double gn = 0, gd = 0;
+                    for (int r = 0; r < R1 + R2; ++r) {
+                        std::vector<bf16> xr(X.begin() + size_t(r) * K, X.begin() + size_t(r + 1) * K);
+                        std::vector<float> rr;
+                        host_ref(w, N, K, xr, rr);
+                        for (int i = 0; i < N; ++i) {
+                            double d = Y[size_t(r) * N + i].to_float() - rr[i];
+                            gn += d * d; gd += double(rr[i]) * rr[i];
+                        }
+                    }
+                    g_rel = std::sqrt(gn / std::max(gd, 1e-30));
+                    auto t0 = std::chrono::steady_clock::now();
+                    for (int it = 0; it < 50; ++it) {
+                        jobs[0].y = Y2.data(); jobs[1].y = Y2.data() + size_t(R1) * N;
+                        dev->run_gemm_jobs(N, K, jobs);
+                        if (std::memcmp(Y2.data(), Y.data(), Y.size() * 2) != 0) ++g_nondet;
+                    }
+                    g_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 50;
+                }
+                const bool ok = rel < 0.02 && batch_same && diff_calls == 0 && g_rel < 0.02 && g_nondet == 0;
                 fails += !ok;
-                std::printf("FLEX %-24s (%5d x %5d) rel_err=%.5f batch_same=%d nondet=%d/100 %s\n",
-                            c.file.c_str(), N, K, rel, int(batch_same), diff_calls, ok ? "OK" : "FAIL");
+                std::printf("FLEX %-24s (%5d x %5d) rel_err=%.5f batch_same=%d nondet=%d/100 | gemm37 rel=%.5f nondet=%d/50 %.2f ms %s\n",
+                            c.file.c_str(), N, K, rel, int(batch_same), diff_calls, g_rel, g_nondet, g_ms, ok ? "OK" : "FAIL");
                 free_npy(a);
             }
             std::printf(fails ? "FLEX FAIL\n" : "FLEX OK\n");
