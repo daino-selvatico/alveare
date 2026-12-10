@@ -32,6 +32,10 @@ struct KernelSpec {
     int n_cores = 0;
     int qblk = 20;      // gemv: bytes per 32-weight Q4 block on the device (20 or 18)
     std::string layout; // gemm: "v2" = host-tiled x / y (alveare/gemm_layout.h), "" = plain
+    // gemv "flex" kernel (runtime N and K): the device writes one partial per
+    // k_tile chunk as y[K/k_tile][N] and the host sums them. Any logical (N, K)
+    // that rounds up to (N, K) on the (32*m, k_tile) grid runs on it, zero-padded.
+    bool flex = false;
     std::string xclbin; // filename, relative to the manifest directory
     std::string insts;  // filename, relative to the manifest directory
 };
@@ -119,6 +123,11 @@ public:
     // decode working-set shapes so the token loop issues zero xclbin reloads.
     void pin_gemv(int N, int K) override;
     void pin_ffn_fused(int H, int I, const std::string& activation) override;
+
+    // Flex gemv (KernelSpec::flex): weights padded to the kernel grid, kt partials
+    // summed on the host. xs is one shared x or one x per weight.
+    void run_gemv_flex(int N, int K, const std::vector<WeightHandle>& ws,
+                       const std::vector<const void*>& xs, void* y_concat);
 
     // Number of hardware contexts currently loaded (for tests / diagnostics).
     int loaded_contexts() const;

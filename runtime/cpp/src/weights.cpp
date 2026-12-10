@@ -131,6 +131,55 @@ static std::vector<uint8_t> pack_ffn_fused_weights(
     return fused;
 }
 
+// gemma-4-26B-A4B: every matrix is stored at its natural shape (the device pads
+// to its own kernel grid in create_gemv_weight), experts as one (E, N, K/32*20)
+// array per layer, registered as one device weight per expert.
+static void load_moe_layer(const std::string& dir, const ModelConfig& config,
+                           ComputeDevice& reg, int l, LayerWeights& lw) {
+    const std::string pre = dir + "/blk." + std::to_string(l) + ".";
+    auto mat = [&](const std::string& name, int& N, int& K) -> WeightHandle {
+        NpyArray a = load_npy(pre + name + ".weight_packed.npy");
+        if (a.shape.size() != 2) throw std::runtime_error("moe: bad shape for " + name);
+        N = int(a.shape[0]);
+        K = int(a.shape[1] / 20 * 32);
+        WeightHandle h = reg.create_gemv_weight(N, K, a.data, a.data_size);
+        free_npy(a);
+        return h;
+    };
+    const bool is_sliding = (l + 1) % config.sliding_pattern_period != 0;
+    int N = 0, K = 0;
+    lw.w_q = mat("attn_q", N, K);
+    lw.w_k = mat("attn_k", N, K);
+    if (is_sliding) lw.w_v = mat("attn_v", N, K);   // global layers: V = K
+    lw.w_o = mat("attn_output", N, K);
+    lw.w_gate = mat("ffn_gate", N, K);
+    lw.w_up = mat("ffn_up", N, K);
+    lw.w_down = mat("ffn_down", N, K);
+
+    lw.router_w = load_float_npy(pre + "ffn_gate_inp.weight.npy");
+    lw.router_scale = load_float_npy(pre + "ffn_gate_inp.scale.npy");
+    lw.exp_down_scale = load_float_npy(pre + "ffn_down_exps.scale.npy");
+    lw.pre_ffw_norm_2 = load_float_npy(pre + "pre_ffw_norm_2.weight.npy");
+    lw.post_ffw_norm_1 = load_float_npy(pre + "post_ffw_norm_1.weight.npy");
+    lw.post_ffw_norm_2 = load_float_npy(pre + "post_ffw_norm_2.weight.npy");
+
+    auto experts = [&](const std::string& name, std::vector<WeightHandle>& out) {
+        NpyArray a = load_npy(pre + name + ".weight_packed.npy");
+        if (a.shape.size() != 3 || int(a.shape[0]) != config.num_experts)
+            throw std::runtime_error("moe: bad expert array " + name);
+        const int En = int(a.shape[1]), Ek = int(a.shape[2] / 20 * 32);
+        const size_t per = a.shape[1] * a.shape[2];
+        for (int e = 0; e < config.num_experts; ++e)
+            out.push_back(reg.create_gemv_weight(En, Ek, static_cast<const uint8_t*>(a.data) + e * per, per));
+        free_npy(a);
+    };
+    experts("ffn_gate_up_exps", lw.exp_gate_up);
+    experts("ffn_down_exps", lw.exp_down);
+    if (int(lw.router_w.size()) != config.num_experts * config.hidden_size ||
+        int(lw.exp_down_scale.size()) != config.num_experts)
+        throw std::runtime_error("moe: router/scale size mismatch in layer " + std::to_string(l));
+}
+
 ModelWeights load_weights(const std::string& dir, const ModelConfig& config, ComputeDevice& reg) {
     ModelWeights mw;
     mw.token_embd = load_float_npy(dir + "/token_embd.npy");
@@ -234,6 +283,12 @@ ModelWeights load_weights(const std::string& dir, const ModelConfig& config, Com
         }
 
         std::string act_type = (config.model_type == "gemma3" || config.is_gemma4()) ? "gelu" : "silu";
+
+        if (config.is_moe()) {
+            load_moe_layer(dir, config, reg, l, lw);
+            mw.layers.push_back(std::move(lw));
+            continue;
+        }
 
         std::string q_path = dir + "/blk." + std::to_string(l) + ".attn_q.weight_packed.npy";
         std::string k_path = dir + "/blk." + std::to_string(l) + ".attn_k.weight_packed.npy";

@@ -81,6 +81,18 @@ struct LayerWeights {
     std::vector<uint8_t> ffn_down_bytes;
 
     std::vector<uint8_t> w_o_bytes;
+
+    // Mixture of experts (gemma-4-26B-A4B). The dense FFN (w_gate/w_up/w_down,
+    // ffn_norm, post_ffw_norm_1) is the shared expert; the routed experts
+    // read pre_ffw_norm_2(x) and their sum goes through post_ffw_norm_2.
+    std::vector<float> router_w;              // (E, H) f32
+    std::vector<float> router_scale;          // (H) f32, applied to the router input
+    std::vector<WeightHandle> exp_gate_up;    // E weights of (2*I_e, H): gate rows, then up rows
+    std::vector<WeightHandle> exp_down;       // E weights of (H, I_e)
+    std::vector<float> exp_down_scale;        // (E) per-expert output scale
+    std::vector<float> pre_ffw_norm_2;
+    std::vector<float> post_ffw_norm_1;
+    std::vector<float> post_ffw_norm_2;
 };
 
 struct ModelWeights {

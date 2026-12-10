@@ -52,7 +52,11 @@ ModelConfig load_config(const std::string& path) {
         cfg.sliding_pattern_period = j.value("sliding_pattern_period", 6);
         cfg.num_hidden_layers = j.value("num_hidden_layers", 48);
         cfg.vocab_size = j.value("vocab_size", 262144);
-        cfg.rms_norm_eps = 1e-6f;
+        cfg.rms_norm_eps = j.value("rms_norm_eps", 1e-6f);
+        cfg.num_key_value_heads_global = j.value("num_key_value_heads_global", 1);
+        cfg.num_experts = j.value("num_experts", 0);
+        cfg.num_experts_per_tok = j.value("num_experts_per_tok", 0);
+        cfg.moe_intermediate_size = j.value("moe_intermediate_size", 0);
     } else if (cfg.is_qwen()) {
         cfg.hidden_size = j.value("hidden_size", 5120);
         cfg.intermediate_size = j.value("intermediate_size", 27648);

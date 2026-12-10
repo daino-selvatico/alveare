@@ -17,3 +17,4 @@ tests/test_ws_audio.py
 tests/test_log_redaction.py
 tests/test_kernel_format.py
 tests/test_runtime_headers.py
+tests/test_moe_flex.py

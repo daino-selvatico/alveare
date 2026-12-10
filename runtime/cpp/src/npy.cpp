@@ -1,3 +1,4 @@
+#include <cctype>
 #include "alveare/npy.h"
 #include <stdexcept>
 #include <sys/mman.h>
@@ -50,6 +51,24 @@ NpyArray load_npy(const std::string& path) {
             size_t quote_end = header.find('\'', quote_start + 1);
             if (quote_end != std::string::npos) {
                 arr.dtype = header.substr(quote_start + 1, quote_end - quote_start - 1);
+            }
+        }
+    }
+
+    size_t shape_pos = header.find("'shape':");
+    if (shape_pos != std::string::npos) {
+        size_t open_p = header.find('(', shape_pos);
+        size_t close_p = header.find(')', open_p);
+        if (open_p != std::string::npos && close_p != std::string::npos) {
+            std::string dims = header.substr(open_p + 1, close_p - open_p - 1);
+            size_t i = 0;
+            while (i < dims.size()) {
+                while (i < dims.size() && !std::isdigit(static_cast<unsigned char>(dims[i]))) ++i;
+                if (i >= dims.size()) break;
+                size_t v = 0;
+                while (i < dims.size() && std::isdigit(static_cast<unsigned char>(dims[i])))
+                    v = v * 10 + size_t(dims[i++] - '0');
+                arr.shape.push_back(v);
             }
         }
     }

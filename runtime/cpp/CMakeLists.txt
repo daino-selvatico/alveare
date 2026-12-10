@@ -73,6 +73,7 @@ set(ALVEARE_CORE_SRC
     src/gpu_backend.cpp
     src/weights.cpp
     src/model.cpp
+    src/model_moe.cpp
     src/tokenizer.cpp
     src/gemma_tokenizer.cpp
     src/prompt_lookup.cpp

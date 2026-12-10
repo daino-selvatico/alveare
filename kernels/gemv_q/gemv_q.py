@@ -157,6 +157,16 @@ def gemv_q_npu(
         # on N; only the runtime sequence (insts) streams N/(32*m) tiles per core.
         # Kernels with the same K/m/k_tile can then share one hardware context.
         core_tiles = 1 if os.environ.get("ALVEARE_GEMV_RUNTIME_N") == "1" else tpc
+        # ALVEARE_GEMV_FLEX=1: runtime N *and* K. Each pass of a core's loop
+        # computes ONE (m-tile, k_tile chunk) partial and emits it, so the core
+        # programs (and the xclbin) depend only on (m, k_tile, qblk). The runtime
+        # sequence streams tpc rounds x kt chunks per core and writes the partials
+        # as Y[kt][N]; the host sums the kt rows. One hardware context then serves
+        # every gemv shape of a model (gemma-4-26B-A4B: k_tile 704 covers
+        # K = 704, 2112, 2816 and attn-out padded to 4224 / 8448).
+        flex = os.environ.get("ALVEARE_GEMV_FLEX") == "1"
+        if flex:
+            core_tiles = 1
         workers = Worker.grid(
             n_aie_rows,
             n_aie_cols,
@@ -169,7 +179,7 @@ def gemv_q_npu(
                     zero_kernel,
                     gemv_kernel,
                     core_tiles,
-                    kt,
+                    1 if flex else kt,
                 ],
                 stack_size=0xF00,
             ),
@@ -187,6 +197,29 @@ def gemv_q_npu(
         y_col_taps = TensorTiler2D.group_tiler(
             (1, N), (1, n_aie_rows * m), (1, tpc), prune_step=False
         )
+
+        if flex:
+            assert not dualw, "flex gemv: single weight stream per column"
+            KB = (K // 32) * qblk
+            Yf_ty = np.ndarray[(kt * N,), np.dtype[bfloat16]]
+            rt = Runtime()
+            with rt.sequence(W_ty, X_ty, Yf_ty) as (w_in, x_in, y_out):
+                rt.start(*[w for row in workers for w in row])
+                tg = rt.task_group()
+                rt.fill(of_x.prod(), x_in, x_tap, task_group=tg)
+                for col in range(n_aie_cols):
+                    w_tap = TensorAccessPattern(
+                        (N, KB), col * tpc * n_aie_rows * m * KB,
+                        [tpc, kt, n_aie_rows * m, ktb],
+                        [n_aie_rows * m * KB, ktb, KB, 1])
+                    rt.fill(W_l3l2[col].prod(), w_in, w_tap, task_group=tg)
+                    y_tap = TensorAccessPattern(
+                        (1, kt * N), col * tpc * n_aie_rows * m,
+                        [1, tpc, kt, n_aie_rows * m],
+                        [0, n_aie_rows * m, N, 1])
+                    rt.drain(Y_l2l3[col].cons(), y_out, y_tap, wait=True, task_group=tg)
+                rt.finish_task_group(tg)
+            return Program(iron.get_current_device(), rt).resolve_program()
 
         rt = Runtime()
         with rt.sequence(W_ty, X_ty, Y_ty) as (w_in, x_in, y_out):
