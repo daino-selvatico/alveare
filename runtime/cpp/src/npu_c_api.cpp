@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <vector>
 
 extern "C" {
 
@@ -102,6 +103,46 @@ void alveare_device_run_gemm_streamed(void* device_ptr, int B, int N, int K, con
 
 void alveare_npu_run_gemm_streamed(void* registry_ptr, int B, int N, int K, const void* packed_data, size_t nbytes, const void* x_bf16, void* y_bf16) {
     alveare_device_run_gemm_streamed(registry_ptr, B, N, K, packed_data, nbytes, x_bf16, y_bf16);
+}
+
+// y_i = x @ W_i^T for `nw` weights of the same (N, K) and one x of `rows` rows
+// (bf16, row-major). One row runs the gemv (several weights in one call); more
+// rows run the batched gemm (flex kernels: any row count). Returns 0 on success.
+int alveare_device_run_linear(void* device_ptr, int N, int K, int nw, const uint32_t* weights,
+                              const void* x_bf16, int rows, void* const* ys_bf16) {
+    if (!device_ptr || nw <= 0 || rows <= 0) return 1;
+    auto* dev = static_cast<alveare::ComputeDevice*>(device_ptr);
+    try {
+        if (rows == 1) {
+            if (nw == 1) {
+                dev->run_gemv(N, K, weights[0], x_bf16, ys_bf16[0]);
+            } else {
+                std::vector<alveare::WeightHandle> ws(weights, weights + nw);
+                std::vector<uint16_t> y(size_t(nw) * N);
+                dev->run_gemv_multi_in_batch(N, K, ws, {x_bf16}, y.data());
+                for (int i = 0; i < nw; ++i)
+                    std::memcpy(ys_bf16[i], y.data() + size_t(i) * N, size_t(N) * 2);
+            }
+            return 0;
+        }
+        std::vector<alveare::GemmJob> jobs;
+        for (int i = 0; i < nw; ++i) jobs.push_back({weights[i], x_bf16, rows, ys_bf16[i]});
+        dev->run_gemm_jobs(N, K, jobs);
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "[Device C-API] run_linear failed: " << e.what() << std::endl;
+        return 2;
+    }
+}
+
+// Milliseconds spent in the batched NPU gemm since the last call: host prep,
+// device wait, host post (diagnostics).
+void alveare_npu_gemm_prof(double* prep_ms, double* dev_ms, double* post_ms) {
+    double a = 0, b = 0, c = 0;
+    alveare::npu_gemm_prof_take(a, b, c);
+    if (prep_ms) *prep_ms = a;
+    if (dev_ms) *dev_ms = b;
+    if (post_ms) *post_ms = c;
 }
 
 int alveare_device_has_shape(void* device_ptr, int N, int K) {
