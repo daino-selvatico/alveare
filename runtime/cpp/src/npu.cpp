@@ -115,6 +115,10 @@ struct ResidentWeight {
     int K = 0;
     int qblk = 20;  // bytes per 32-weight Q4 block in `bo` (20 or 18)
     xrt::bo bo;     // resident packed-weight BO, synced once
+    // flex gemv: the weight is stored zero-padded to the kernel's (Np, Kp).
+    bool flex = false;
+    int Np = 0;
+    int Kp = 0;
 };
 
 } // namespace
@@ -137,6 +141,19 @@ struct NpuRegistry::Impl {
         for (const auto& s : specs)
             if (s.kind == kind && s.N == N && s.K == K && s.B == B &&
                 s.H == H && s.I == I && s.activation == act) return &s;
+        return nullptr;
+    }
+
+    // gemv kernel for a logical (N, K): an exact manifest entry, else a flex
+    // entry whose (N, K) is the logical shape rounded up to its grid.
+    const KernelSpec* resolve_gemv(int N, int K) const {
+        if (const KernelSpec* s = find_spec("gemv", N, K, 0)) return s;
+        for (const auto& s : specs) {
+            if (s.kind != "gemv" || !s.flex || s.m <= 0 || s.k_tile <= 0) continue;
+            const int gn = 32 * s.m;
+            if (s.N == (N + gn - 1) / gn * gn && s.K == (K + s.k_tile - 1) / s.k_tile * s.k_tile)
+                return &s;
+        }
         return nullptr;
     }
 
@@ -189,7 +206,16 @@ struct NpuRegistry::Impl {
 
         // Load, evicting on context exhaustion (XRT errno 22) and retrying.
         for (int guard = 0; guard <= max_contexts; ++guard) {
-            if (static_cast<int>(loaded.size()) >= max_contexts) evict_one_lru();
+            // The budget is in hardware contexts: entries that share an xclbin
+            // (runtime-N / flex gemv shapes) cost one context together.
+            auto n_ctx = [&] {
+                std::set<std::string> x;
+                for (const auto& kv : loaded) x.insert(kv.second.spec.xclbin);
+                return static_cast<int>(x.size());
+            };
+            bool shares = false;
+            for (const auto& kv : loaded) shares = shares || kv.second.spec.xclbin == spec->xclbin;
+            while (!shares && !loaded.empty() && n_ctx() >= max_contexts) evict_one_lru();
             try {
                 LoadedKernel lk;
                 lk.spec = *spec;
@@ -230,6 +256,7 @@ struct NpuRegistry::Impl {
                     // gemm (mmul kernel) outputs fp32; gemv outputs bf16.
                     const size_t y_elt = (kind == "gemm") ? sizeof(float) : sizeof(uint16_t);
                     y_bytes = rows * size_t(N) * y_elt;
+                    if (spec->flex) y_bytes *= size_t(K / spec->k_tile);   // y[K/k_tile][N]
                 }
                 lk.x_bo = xrt::bo(device, x_bytes, XRT_BO_FLAGS_HOST_ONLY,
                                   lk.kernel.group_id(4));
@@ -280,6 +307,7 @@ NpuRegistry::NpuRegistry(const std::string& manifest_path, unsigned device_index
         s.n_cores = e.value("n_cores", 0);
         s.qblk = e.value("qblk", 20);
         s.layout = e.value("layout", std::string{});
+        s.flex = e.value("flex", false);
         s.xclbin = e.value("xclbin", std::string{});
         s.insts = e.value("insts", std::string{});
         impl_->specs.push_back(std::move(s));
@@ -295,7 +323,7 @@ const std::vector<KernelSpec>& NpuRegistry::kernels() const {
 const std::string& NpuRegistry::model_type() const { return impl_->model_type; }
 
 bool NpuRegistry::has_gemv(int N, int K) const {
-    return impl_->find_spec("gemv", N, K, 0) != nullptr;
+    return impl_->resolve_gemv(N, K) != nullptr;
 }
 
 bool NpuRegistry::has_gemm(int B, int N, int K) const {
@@ -327,6 +355,29 @@ bool NpuRegistry::has_ffn_fused(int H, int I, const std::string& activation) con
 
 WeightHandle NpuRegistry::create_gemv_weight(int N, int K, const void* packed,
                                              size_t nbytes) {
+    const KernelSpec* fs = impl_->resolve_gemv(N, K);
+    if (fs && fs->flex) {
+        // Flex kernel: store the weight zero-padded to (Np, Kp) in 18-byte
+        // blocks (padding blocks have scale 0, so they add nothing).
+        LoadedKernel& lk = impl_->ensure_loaded("gemv", fs->N, fs->K, 0);
+        const size_t kb = size_t(K / 32), kbp = size_t(fs->K / 32);
+        const size_t src_blk = nbytes / (size_t(N) * kb);
+        if ((src_blk != 20 && src_blk != 18) || nbytes != size_t(N) * kb * src_blk || fs->qblk != 18)
+            throw std::runtime_error("npu: flex gemv weight must be 18/20-byte Q4 blocks for an 18-byte kernel");
+        ResidentWeight rw;
+        rw.N = N; rw.K = K; rw.Np = fs->N; rw.Kp = fs->K; rw.flex = true; rw.qblk = 18;
+        const size_t dev_bytes = size_t(fs->N) * kbp * 18;
+        rw.bo = xrt::bo(impl_->device, dev_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(3));
+        auto* dst = rw.bo.map<uint8_t*>();
+        std::memset(dst, 0, dev_bytes);
+        const auto* src = static_cast<const uint8_t*>(packed);
+        for (size_t r = 0; r < size_t(N); ++r)
+            for (size_t b = 0; b < kb; ++b)
+                std::memcpy(dst + (r * kbp + b) * 18, src + (r * kb + b) * src_blk, 18);
+        rw.bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+        impl_->weights.push_back(std::move(rw));
+        return static_cast<WeightHandle>(impl_->weights.size() - 1);
+    }
     LoadedKernel& lk = impl_->ensure_loaded("gemv", N, K, 0);
     ResidentWeight rw;
     rw.N = N;
@@ -423,8 +474,67 @@ static void collect_output(xrt::bo& bo, size_t bytes, size_t word, const char* w
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
+// Flex gemv: every weight is (N, K) padded to the same (Np, Kp); xs holds one
+// shared x or one x per weight. Launches all, then sums each weight's kt
+// partials y[c][n] into y_concat[i*N + n] (bf16).
+void NpuRegistry::run_gemv_flex(int N, int K, const std::vector<WeightHandle>& ws,
+                                const std::vector<const void*>& xs, void* y_concat) {
+    prof::ScopedTimer _prof_timer(nullptr);
+    const size_t n = ws.size();
+    for (WeightHandle w : ws)
+        if (w >= impl_->weights.size()) throw std::runtime_error("npu: invalid weight handle");
+    const ResidentWeight& r0 = impl_->weights[ws[0]];
+    const int Np = r0.Np, Kp = r0.Kp;
+    for (WeightHandle w : ws) {
+        const ResidentWeight& rw = impl_->weights[w];
+        if (!rw.flex || rw.N != N || rw.K != K || rw.Np != Np || rw.Kp != Kp)
+            throw std::runtime_error("npu: flex gemv weight/shape mismatch");
+    }
+    LoadedKernel& lk = impl_->ensure_loaded("gemv", Np, Kp, 0);
+    const int kt = Kp / lk.spec.k_tile;
+    const size_t in_bytes = size_t(Kp) * 2, out_bytes = size_t(kt) * Np * 2;
+    const bool shared_x = xs.size() == 1;
+    while (lk.y_bos.size() < n)
+        lk.y_bos.emplace_back(impl_->device, out_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(5));
+    if (!shared_x)
+        while (lk.x_bos.size() < n)
+            lk.x_bos.emplace_back(impl_->device, in_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(4));
+    auto put_x = [&](xrt::bo& bo, const void* x) {
+        auto* d = bo.map<uint8_t*>();
+        std::memcpy(d, x, size_t(K) * 2);
+        std::memset(d + size_t(K) * 2, 0, in_bytes - size_t(K) * 2);
+        bo.sync(XCL_BO_SYNC_BO_TO_DEVICE, in_bytes, 0);
+    };
+    if (shared_x) put_x(lk.x_bo, xs[0]);
+    else for (size_t i = 0; i < n; ++i) put_x(lk.x_bos[i], xs[i]);
+    for (size_t i = 0; i < n; ++i) arm_output(lk.y_bos[i], out_bytes);
+    std::vector<xrt::run> runs;
+    runs.reserve(n);
+    for (size_t i = 0; i < n; ++i)
+        runs.push_back(lk.kernel(impl_->opcode, lk.instr, lk.ninstr, impl_->weights[ws[i]].bo,
+                                 shared_x ? lk.x_bo : lk.x_bos[i], lk.y_bos[i]));
+    for (auto& r : runs) r.wait();
+    uint16_t* dst = static_cast<uint16_t*>(y_concat);
+    for (size_t i = 0; i < n; ++i) {
+        collect_output(lk.y_bos[i], out_bytes, 2, "gemv flex");
+        const uint16_t* yp = lk.y_bos[i].map<const uint16_t*>();
+        for (int r = 0; r < N; ++r) {
+            float acc = 0.0f;
+            for (int c = 0; c < kt; ++c) {
+                bf16 v; v.v = yp[size_t(c) * Np + r];
+                acc += v.to_float();
+            }
+            dst[i * size_t(N) + r] = bf16(acc).v;
+        }
+    }
+}
+
 void NpuRegistry::run_gemv(int N, int K, WeightHandle w, const void* x_bf16,
                            void* y_bf16) {
+    if (w < impl_->weights.size() && impl_->weights[w].flex) {
+        run_gemv_flex(N, K, {w}, {x_bf16}, y_bf16);
+        return;
+    }
     prof::ScopedTimer _prof_timer(nullptr);
     if (w >= impl_->weights.size())
         throw std::runtime_error("npu: invalid weight handle");
@@ -467,6 +577,10 @@ void NpuRegistry::run_gemv(int N, int K, WeightHandle w, const void* x_bf16,
 void NpuRegistry::run_gemv_batch(int N, int K, const std::vector<WeightHandle>& weights,
                                  const void* x_bf16, void* y_bf16_concat) {
     if (weights.empty()) return;
+    if (weights[0] < impl_->weights.size() && impl_->weights[weights[0]].flex) {
+        run_gemv_flex(N, K, weights, {x_bf16}, y_bf16_concat);
+        return;
+    }
     if (weights.size() == 1) {
         run_gemv(N, K, weights[0], x_bf16, y_bf16_concat);
         return;
@@ -516,6 +630,10 @@ void NpuRegistry::run_gemv_batch(int N, int K, const std::vector<WeightHandle>& 
 void NpuRegistry::run_gemv_multi_in_batch(int N, int K, const std::vector<WeightHandle>& weights,
                                          const std::vector<const void*>& x_ptrs, void* y_bf16_concat) {
     if (weights.empty()) return;
+    if (weights[0] < impl_->weights.size() && impl_->weights[weights[0]].flex) {
+        run_gemv_flex(N, K, weights, x_ptrs, y_bf16_concat);
+        return;
+    }
     if (weights.size() == 1) {
         run_gemv(N, K, weights[0], x_ptrs[0], y_bf16_concat);
         return;

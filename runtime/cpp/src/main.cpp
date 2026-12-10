@@ -1,3 +1,4 @@
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <memory>
@@ -17,6 +18,7 @@
 #include "alveare/audio_embedder.h"
 #include "alveare/server.h"
 #include "alveare/cpu_backend.h"
+#include "alveare/npy.h"
 #include "alveare/gpu_backend.h"
 
 using namespace alveare;
@@ -67,6 +69,72 @@ int main(int argc, char** argv) {
         } else {
             std::cout << "Initializing NPU Registry with manifest: " << manifest_path << "\n";
             dev = std::make_unique<NpuRegistry>(manifest_path);
+        }
+
+        // Flex gemv check (MoE models): device vs a host Q4 reference on real
+        // layer-0 matrices, single and batched, plus a determinism loop.
+        // Exit 1 on a mismatch.
+        if (std::getenv("ALVEARE_TEST_FLEX")) {
+            auto host_ref = [](const uint8_t* w, int N, int K, const std::vector<bf16>& x, std::vector<float>& y) {
+                const int kb = K / 32;
+                y.assign(N, 0.0f);
+                for (int r = 0; r < N; ++r) {
+                    double acc = 0;
+                    for (int b = 0; b < kb; ++b) {
+                        const uint8_t* blk = w + (size_t(r) * kb + b) * 20;
+                        bf16 d; std::memcpy(&d.v, blk + 16, 2);
+                        float df = d.to_float(), s = 0;
+                        for (int j = 0; j < 16; ++j) {
+                            int lo = blk[j] & 15, hi = blk[j] >> 4;
+                            if (lo > 7) lo -= 16;
+                            if (hi > 7) hi -= 16;
+                            s += lo * x[b * 32 + 2 * j].to_float() + hi * x[b * 32 + 2 * j + 1].to_float();
+                        }
+                        acc += double(s) * df;
+                    }
+                    y[r] = float(acc);
+                }
+            };
+            struct Case { std::string file; int expert; };
+            std::vector<Case> cases = {{"blk.0.ffn_gate_up_exps", 0}, {"blk.0.ffn_down_exps", 5},
+                                       {"blk.0.attn_output", -1}, {"blk.5.attn_output", -1},
+                                       {"blk.0.ffn_down", -1}, {"blk.0.ffn_gate", -1},
+                                       {"blk.5.attn_k", -1}, {"blk.0.attn_q", -1}};
+            int fails = 0;
+            for (const auto& c : cases) {
+                NpyArray a = load_npy(model_dir + "/" + c.file + ".weight_packed.npy");
+                const bool ex = c.expert >= 0;
+                const int N = int(a.shape[ex ? 1 : 0]);
+                const int K = int(a.shape[ex ? 2 : 1] / 20 * 32);
+                const size_t per = size_t(N) * (K / 32) * 20;
+                const uint8_t* w = static_cast<const uint8_t*>(a.data) + (ex ? per * c.expert : 0);
+                std::vector<bf16> x(K);
+                uint32_t seed = 99;
+                for (auto& v : x) { seed = seed * 1664525u + 1013904223u; v = bf16(((seed >> 8) & 0xFFFF) / 65536.0f * 2 - 1); }
+                std::vector<float> ref;
+                host_ref(w, N, K, x, ref);
+                WeightHandle h = dev->create_gemv_weight(N, K, w, per);
+                std::vector<bf16> y(N), y2(2 * size_t(N));
+                dev->run_gemv(N, K, h, x.data(), y.data());
+                double num = 0, den = 0;
+                for (int i = 0; i < N; ++i) { double d = y[i].to_float() - ref[i]; num += d * d; den += double(ref[i]) * ref[i]; }
+                const double rel = std::sqrt(num / std::max(den, 1e-30));
+                dev->run_gemv_batch(N, K, {h, h}, x.data(), y2.data());
+                const bool batch_same = std::memcmp(y2.data(), y.data(), N * 2) == 0 &&
+                                        std::memcmp(y2.data() + N, y.data(), N * 2) == 0;
+                int diff_calls = 0;
+                for (int it = 0; it < 100; ++it) {
+                    dev->run_gemv(N, K, h, x.data(), y2.data());
+                    if (std::memcmp(y2.data(), y.data(), N * 2) != 0) ++diff_calls;
+                }
+                const bool ok = rel < 0.02 && batch_same && diff_calls == 0;
+                fails += !ok;
+                std::printf("FLEX %-24s (%5d x %5d) rel_err=%.5f batch_same=%d nondet=%d/100 %s\n",
+                            c.file.c_str(), N, K, rel, int(batch_same), diff_calls, ok ? "OK" : "FAIL");
+                free_npy(a);
+            }
+            std::printf(fails ? "FLEX FAIL\n" : "FLEX OK\n");
+            return fails ? 1 : 0;
         }
 
         std::cout << "Loading model weights...\n";
@@ -120,6 +188,37 @@ int main(int argc, char** argv) {
             probe("batch", [&](uint16_t* out) { dev->run_gemv_batch(TN, TK, tiles, x.data(), out); });
             std::cout << (total_bad ? "DET FAIL\n" : "DET OK\n") << std::flush;
             return total_bad ? 1 : 0;
+        }
+
+        // Launch-cost probe for small tiles (MoE planning): 8 gemv of N=2048 in
+        // one run_gemv_batch vs one gemv of N=16384 (same bytes), plus serial.
+        if (std::getenv("ALVEARE_TEST_BATCHCOST")) {
+            using clk = std::chrono::steady_clock;
+            const int K = 4096, NS = 2048, T = 8, IT = 50;
+            auto& gate = mw.layers[0].ffn_gate_bytes;
+            const size_t row_bytes = gate.size() / 16384;
+            WeightHandle big = dev->create_gemv_weight(16384, K, gate.data(), gate.size());
+            std::vector<WeightHandle> small;
+            for (int t = 0; t < T; ++t)
+                small.push_back(dev->create_gemv_weight(NS, K, gate.data() + size_t(t) * NS * row_bytes, NS * row_bytes));
+            std::vector<bf16> x(K, bf16(0.02f)), y(16384);
+            auto ms = [](clk::time_point a, int n) {
+                return std::chrono::duration<double, std::milli>(clk::now() - a).count() / n; };
+            dev->run_gemv(16384, K, big, x.data(), y.data());
+            dev->run_gemv_batch(NS, K, small, x.data(), y.data());
+            auto t0 = clk::now();
+            for (int i = 0; i < IT; ++i) dev->run_gemv(16384, K, big, x.data(), y.data());
+            double one = ms(t0, IT);
+            t0 = clk::now();
+            for (int i = 0; i < IT; ++i) dev->run_gemv_batch(NS, K, small, x.data(), y.data());
+            double batch = ms(t0, IT);
+            t0 = clk::now();
+            for (int i = 0; i < IT; ++i) for (int t = 0; t < T; ++t)
+                dev->run_gemv(NS, K, small[t], x.data(), y.data() + size_t(t) * NS);
+            double serial = ms(t0, IT);
+            std::cout << "BATCHCOST one 16384x4096 = " << one << " ms; batch 8x2048 = " << batch
+                      << " ms; serial 8x2048 = " << serial << " ms; MB=" << gate.size() / 1e6 * 18 / 20 << "\n";
+            return 0;
         }
 
         if (std::getenv("ALVEARE_TEST_LAUNCH")) {

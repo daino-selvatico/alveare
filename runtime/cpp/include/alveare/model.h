@@ -79,6 +79,9 @@ public:
 
     void reset_caches();
 
+    // MoE: experts picked for the last token by the last MoE layer run (debug).
+    const std::vector<int>& last_experts() const { return last_experts_; }
+
 private:
     ModelConfig config_;
     const ModelWeights& weights_;
@@ -104,6 +107,17 @@ private:
     void run_rope_cpu_llama(const bf16* x, int pos, int num_heads, bf16* out);
     void run_rope_cpu_gemma(const bf16* x, int pos, float base_freq, int num_heads, bf16* out);
     void run_attention_host(const bf16* q_rope, int pos, int layer, bf16* out);
+
+    // gemma-4-26B-A4B FFN (shared dense expert + routed experts), see model_moe.cpp.
+    void run_moe_ffn(const LayerWeights& lw, int layer, bf16* out);
+    struct MoeScratch {
+        std::vector<bf16> gu, act, y, xe;
+        std::vector<float> hf, tmp, acc, shared, logits;
+        std::vector<int> order;
+        std::vector<WeightHandle> sel_gu, sel_down;
+        std::vector<const void*> act_in;
+    } moe_;
+    std::vector<int> last_experts_;
 };
 
 } // namespace alveare

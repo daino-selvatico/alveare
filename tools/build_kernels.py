@@ -340,6 +340,78 @@ def _share_gemv_context(entry: dict, xclbin: Path, out: Path, canon_name: str) -
         print(f"[runtime-N] {xclbin.name}: device config differs from {canon_name}; not shared")
 
 
+# --- MoE models (gemma-4-26B-A4B): one "flex" gemv for every shape ----------
+# The flex gemv (kernels/gemv_q/gemv_q.py, ALVEARE_GEMV_FLEX) takes N and K at
+# runtime: the core computes one (m-tile, k_tile chunk) partial per pass and the
+# host sums the K/k_tile partials. Every shape then shares ONE xclbin / hardware
+# context (a switch costs ~3.5 ms and a MoE layer would need several). The
+# runtime pads each logical (N, K) up to the (32*m, k_tile) grid.
+FLEX_M = 16
+FLEX_K_TILE = 704      # divides 704, 2112, 2816 (26B-A4B); attn-out 4096/8192 pad by ~3%
+FLEX_LM_HEAD_N = 16384  # LM head row-tile (runtime/cpp/src/weights.cpp)
+
+
+def flex_pad(N: int, K: int, m: int = FLEX_M, k_tile: int = FLEX_K_TILE) -> tuple[int, int]:
+    gn = 32 * m
+    return (-(-N // gn) * gn, -(-K // k_tile) * k_tile)
+
+
+def moe_flex_shapes(cfg: dict) -> list[tuple[int, int]]:
+    """Padded (N, K) of every gemv a gemma-4 MoE model runs (decode path)."""
+    H = cfg["hidden_size"]
+    I = cfg["intermediate_size"]
+    Ie = cfg["moe_intermediate_size"]
+    nh, hd, hdg = cfg["num_attention_heads"], cfg["head_dim"], cfg.get("head_dim_global", cfg["head_dim"])
+    kv, kvg = cfg["num_key_value_heads"], cfg.get("num_key_value_heads_global", 1)
+    logical = {
+        (nh * hd, H), (nh * hdg, H),          # q (sliding, global)
+        (kv * hd, H), (kvg * hdg, H),         # k / v
+        (H, nh * hd), (H, nh * hdg),          # attn out
+        (I, H), (H, I),                       # shared expert gate/up, down
+        (2 * Ie, H), (H, Ie),                 # routed experts gate_up, down
+        (FLEX_LM_HEAD_N, H),                  # LM head tiles
+    }
+    return sorted({flex_pad(N, K) for N, K in logical})
+
+
+def compile_gemv_flex(N: int, K: int, out: Path, build: bool) -> dict:
+    name = f"gemvflex_{N}x{K}"
+    xclbin = out / f"{name}.xclbin"
+    insts = out / f"{name}.insts"
+    entry = {"kind": "gemv", "N": N, "K": K, "m": FLEX_M, "k_tile": FLEX_K_TILE,
+             "n_cores": 32, "core": "v4", "qblk": 18, "flex": True,
+             "xclbin": xclbin.name, "insts": insts.name}
+    os.environ.update(ALVEARE_GEMV_FLEX="1", ALVEARE_GEMV_RUNTIME_N="1", ALVEARE_GEMV_QBLK="18")
+    try:
+        if build:
+            _fresh_prj(xclbin)
+            gemv_q_npu.specialize(N=N, K=K, m=FLEX_M, k_tile=FLEX_K_TILE).compile(
+                xclbin_path=str(xclbin), inst_path=str(insts))
+        _share_gemv_context(entry, xclbin, out, f"gemv_flex_m{FLEX_M}_kt{FLEX_K_TILE}_q18.xclbin")
+    finally:
+        os.environ.pop("ALVEARE_GEMV_FLEX", None)
+    if entry["xclbin"] == xclbin.name:
+        raise SystemExit(f"{name}: device config differs from the shared flex xclbin")
+    xclbin.unlink(missing_ok=True)   # the entry points at the shared one
+    return entry
+
+
+def build_moe(cfg: dict, args) -> None:
+    shapes = moe_flex_shapes(cfg)
+    print(f"MoE model: {len(shapes)} flex gemv shapes (m={FLEX_M}, k_tile={FLEX_K_TILE}), one context")
+    entries = []
+    for N, K in shapes:
+        insts = args.out / f"gemvflex_{N}x{K}.insts"
+        canon = args.out / f"gemv_flex_m{FLEX_M}_kt{FLEX_K_TILE}_q18.xclbin"
+        build = args.force or not insts.exists() or not canon.exists()
+        print(f"{'Compiling' if build else 'Reusing'} flex gemv {N}x{K} ...")
+        entries.append(compile_gemv_flex(N, K, args.out, build))
+    manifest = {"model_type": cfg.get("model_type"), "num_hidden_layers": cfg["num_hidden_layers"],
+                "kernel_name": "MLIR_AIE", "opcode": 3, "kernels": entries}
+    (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    print(f"\nWrote {args.out / 'manifest.json'} with {len(entries)} flex gemv kernels.")
+
+
 def compile_gemm(B: int, N: int, K: int, out: Path, build: bool) -> dict:
     """Entry for gemm (B, N, K); compiled together with its gemv (same `build`)."""
     name = f"gemm_{N}x{K}_b{B}"
@@ -446,6 +518,10 @@ def main():
     activation = cfg.get("hidden_act", "gelu") 
     
     args.out.mkdir(parents=True, exist_ok=True)
+
+    if cfg.get("num_experts", 0) > 0:
+        build_moe(cfg, args)
+        return
 
     model_type = cfg.get("model_type", "")
     gemv_shapes, ffn_shapes = enumerate_shapes(args.weights_dir, num_layers, model_type)

@@ -278,7 +278,7 @@ void Model::init_kv_caches() {
         
         if (config_.is_gemma4()) {
             bool is_sliding = ((l + 1) % config_.sliding_pattern_period != 0);
-            n_kv_heads = (config_.model_type == "gemma4-e4b") ? config_.num_key_value_heads : (is_sliding ? config_.num_key_value_heads : 1);
+            n_kv_heads = (config_.model_type == "gemma4-e4b") ? config_.num_key_value_heads : (is_sliding ? config_.num_key_value_heads : config_.num_key_value_heads_global);
             h_dim = is_sliding ? config_.head_dim : config_.head_dim_global;
         }
 
@@ -589,7 +589,7 @@ void Model::run_attention_host(const bf16* q_rope, int pos, int layer, bf16* out
     if (config_.is_gemma4()) {
         bool is_sliding = ((layer + 1) % config_.sliding_pattern_period != 0);
         num_heads = config_.num_attention_heads;
-        num_kv_heads = (config_.model_type == "gemma4-e4b") ? config_.num_key_value_heads : (is_sliding ? config_.num_key_value_heads : 1);
+        num_kv_heads = (config_.model_type == "gemma4-e4b") ? config_.num_key_value_heads : (is_sliding ? config_.num_key_value_heads : config_.num_key_value_heads_global);
         dim = is_sliding ? config_.head_dim : config_.head_dim_global;
         scale = 1.0f;
         window_size = config_.sliding_window;
@@ -689,7 +689,7 @@ void Model::run_layer(const bf16* x_bf16, int pos, int layer, bf16* out_bf16, co
     if (config_.is_gemma4()) {
         h_dim = is_sliding ? config_.head_dim : config_.head_dim_global;
         n_q_heads = config_.num_attention_heads;
-        n_kv_heads = (config_.model_type == "gemma4-e4b") ? config_.num_key_value_heads : (is_sliding ? config_.num_key_value_heads : 1);
+        n_kv_heads = (config_.model_type == "gemma4-e4b") ? config_.num_key_value_heads : (is_sliding ? config_.num_key_value_heads : config_.num_key_value_heads_global);
     }
 
     int N_q = n_q_heads * h_dim;
@@ -897,7 +897,9 @@ void Model::run_layer(const bf16* x_bf16, int pos, int layer, bf16* out_bf16, co
     int I_padded = config_.get_padded_intermediate_size();
     std::string act_type = (config_.model_type == "gemma3" || config_.is_gemma4()) ? "gelu" : "silu";
     auto t_ffn = pclock::now();
-    if (!lw.os_gateup.empty() && !lw.os_down.empty()) {
+    if (config_.is_moe()) {
+        run_moe_ffn(lw, layer, scratch_.down.data());
+    } else if (!lw.os_gateup.empty() && !lw.os_down.empty()) {
         // ALVEARE_ONESHAPE: FFN as gemv tiles on the fused-QKV kernel shape, so the
         // layer never switches hw context. gate++up in tiles, GELU*up on the host,
         // then the down projection as K-chunks whose partials the host sums.
@@ -1062,6 +1064,14 @@ void Model::run_layer(const bf16* x_bf16, int pos, int layer, bf16* out_bf16, co
 
 void Model::run_layer_batch(const bf16* x_batch, int nrows, int pos_start,
                             int layer, bf16* out_batch, const float* inp_per_layer) {
+    if (config_.is_moe()) {
+        // MoE prefill: experts differ per token, run token by token (decode path).
+        const int H = config_.hidden_size;
+        for (int b = 0; b < nrows; ++b)
+            run_layer(x_batch + size_t(b) * H, pos_start + b, layer, out_batch + size_t(b) * H,
+                      inp_per_layer);
+        return;
+    }
     auto t_blayer = pclock::now();
     const int K = config_.hidden_size;
     const int K_padded = config_.get_padded_hidden_size();
@@ -1071,7 +1081,7 @@ void Model::run_layer_batch(const bf16* x_batch, int nrows, int pos_start,
     const bool is_sliding = ((layer + 1) % config_.sliding_pattern_period != 0);
     const int h_dim = is_sliding ? config_.head_dim : config_.head_dim_global;
     const int n_heads = config_.num_attention_heads;
-    const int n_kv_heads = (config_.model_type == "gemma4-e4b") ? config_.num_key_value_heads : (is_sliding ? config_.num_key_value_heads : 1);
+    const int n_kv_heads = (config_.model_type == "gemma4-e4b") ? config_.num_key_value_heads : (is_sliding ? config_.num_key_value_heads : config_.num_key_value_heads_global);
     const int N_q = n_heads * h_dim;
     const int N_kv = n_kv_heads * h_dim;
 

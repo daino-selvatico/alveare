@@ -20,6 +20,17 @@ struct ModelConfig {
     int max_position_embeddings = 8192;
     float rms_norm_eps;
 
+    // Gemma-4 global (full-attention) layers: KV heads. The 12B has 1, the
+    // 26B-A4B has 2 (GGUF gemma4.attention.head_count_kv per layer).
+    int num_key_value_heads_global = 1;
+
+    // Mixture of experts (gemma-4-26B-A4B). 0 experts = dense model. Each MoE
+    // layer runs the dense FFN as a shared expert next to the routed experts.
+    int num_experts = 0;
+    int num_experts_per_tok = 0;
+    int moe_intermediate_size = 0;
+    bool is_moe() const { return num_experts > 0; }
+
     bool is_gemma4() const {
         return model_type.find("gemma4") != std::string::npos ||
                model_type.find("gemma-4") != std::string::npos ||
