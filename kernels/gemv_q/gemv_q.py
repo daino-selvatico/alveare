@@ -198,6 +198,49 @@ def gemv_q_npu(
             (1, N), (1, n_aie_rows * m), (1, tpc), prune_step=False
         )
 
+        # ALVEARE_GEMV_FLEX_SEGS=E: one launch runs E weights of this shape (the
+        # MoE experts of a token), each with its own x, writing E partial blocks.
+        # The weights live in one pooled buffer: segment s is read at byte offset
+        # s * SEG_STRIDE in the insts, and the host rewrites those offsets per
+        # launch to where the chosen experts are (NpuRegistry, "segs" entries).
+        segs = int(os.environ.get("ALVEARE_GEMV_FLEX_SEGS", "0")) if flex else 0
+        # 6 segments compiled but the run never completed on the NPU (8 compile
+        # only past the shim BD limit); 5 is the largest that works.
+        assert segs <= 5, "gemv segs: at most 5 weights per launch"
+        if segs:
+            KB = (K // 32) * qblk
+            ub = n_aie_rows * m * ktb
+            # Segment s is compiled at byte offset (s + 1) * seg_stride (never 0, so
+            # the host finds every placeholder in the insts by value).
+            seg_stride = N * KB
+            Wp_ty = np.ndarray[((segs + 1) * N * KB,), np.dtype[np.uint8]]
+            # x of each segment is replayed tpc times; a zero stride is only legal
+            # in the outermost (repeat) dimension, so the host lays x out already
+            # repeated: X[segs][tpc][K].
+            Xs_ty = np.ndarray[(segs * tpc * K,), np.dtype[bfloat16]]
+            Ys_ty = np.ndarray[(segs * kt * N,), np.dtype[bfloat16]]
+            xs_tap = TensorAccessPattern((1, segs * tpc * K), 0, [segs * tpc, kt, k_tile // 32, 32],
+                                         [K, k_tile, 32, 1])
+            rt = Runtime()
+            with rt.sequence(Wp_ty, Xs_ty, Ys_ty) as (w_in, x_in, y_out):
+                rt.start(*[w for row in workers for w in row])
+                tg = rt.task_group()
+                rt.fill(of_x.prod(), x_in, xs_tap, task_group=tg)
+                for col in range(n_aie_cols):
+                    for sg in range(segs):
+                        w_tap = TensorAccessPattern(
+                            (1, (segs + 1) * N * KB), (sg + 1) * seg_stride + col * tpc * kt * ub,
+                            [tpc, kt, n_aie_rows * m, ktb],
+                            [kt * ub, ub, ktb, 1])
+                        rt.fill(W_l3l2[col].prod(), w_in, w_tap, task_group=tg)
+                    y_tap = TensorAccessPattern(
+                        (1, segs * kt * N), col * tpc * n_aie_rows * m,
+                        [segs, tpc, kt, n_aie_rows * m],
+                        [kt * N, n_aie_rows * m, N, 1])
+                    rt.drain(Y_l2l3[col].cons(), y_out, y_tap, wait=True, task_group=tg)
+                rt.finish_task_group(tg)
+            return Program(iron.get_current_device(), rt).resolve_program()
+
         if flex:
             assert not dualw, "flex gemv: single weight stream per column"
             KB = (K // 32) * qblk

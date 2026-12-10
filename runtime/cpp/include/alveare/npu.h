@@ -136,6 +136,10 @@ public:
 
     // Flex gemv (KernelSpec::flex): weights padded to the kernel grid, kt partials
     // summed on the host. xs is one shared x or one x per weight.
+    // Pooled flex weights: up to "gemv_segs" B weights per launch. False when the
+    // call cannot be covered exactly (then run_gemv_flex launches one per weight).
+    bool run_gemv_segs(int N, int K, const std::vector<WeightHandle>& ws,
+                       const std::vector<const void*>& xs, void* y_concat);
     void run_gemv_flex(int N, int K, const std::vector<WeightHandle>& ws,
                        const std::vector<const void*>& xs, void* y_concat);
 

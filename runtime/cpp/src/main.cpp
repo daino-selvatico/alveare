@@ -142,6 +142,28 @@ int main(int argc, char** argv) {
                     if (std::memcmp(y2.data(), y.data(), N * 2) != 0) ++diff_calls;
                 }
                 const double gv_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tg0).count() / 100;
+                // 11 weights with 11 different x in one call (the decode MoE shape:
+                // 8 experts + 3 shared tiles), each checked against its own gemv.
+                double gv11_ms = 0; int seg_bad = 0;
+                {
+                    static const int E = std::getenv("ALVEARE_SEGS_E") ? std::atoi(std::getenv("ALVEARE_SEGS_E")) : 11;
+                    std::vector<std::vector<bf16>> xe(E, std::vector<bf16>(K));
+                    std::vector<const void*> xp;
+                    for (int e = 0; e < E; ++e) {
+                        for (auto& v : xe[e]) { seed = seed * 1664525u + 1013904223u; v = bf16(((seed >> 8) & 0xFFFF) / 65536.0f * 2 - 1); }
+                        xp.push_back(xe[e].data());
+                    }
+                    std::vector<WeightHandle> hs(E, h);
+                    std::vector<bf16> ym(size_t(E) * N), y1(N);
+                    dev->run_gemv_multi_in_batch(N, K, hs, xp, ym.data());
+                    for (int e = 0; e < E; ++e) {
+                        dev->run_gemv(N, K, h, xe[e].data(), y1.data());
+                        if (std::memcmp(y1.data(), ym.data() + size_t(e) * N, size_t(N) * 2) != 0) ++seg_bad;
+                    }
+                    auto a = std::chrono::steady_clock::now();
+                    for (int it = 0; it < 50; ++it) dev->run_gemv_multi_in_batch(N, K, hs, xp, ym.data());
+                    gv11_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count() / 50;
+                }
                 double gv9_ms = 0;
                 {
                     std::vector<bf16> y9(9 * size_t(N));
@@ -192,13 +214,13 @@ int main(int argc, char** argv) {
                     };
                     g1_ms = timed(16); g10_ms = timed(160);
                 }
-                const bool ok = rel < 0.02 && batch_same && diff_calls == 0 && g_rel < 0.02 && g_nondet == 0;
+                const bool ok = rel < 0.02 && batch_same && diff_calls == 0 && g_rel < 0.02 && g_nondet == 0 && seg_bad == 0;
                 fails += !ok;
                 std::printf("FLEX %-24s (%5d x %5d) rel_err=%.5f batch_same=%d nondet=%d/100 | gemm37 rel=%.5f nondet=%d/50 %.2f ms %s\n",
                             c.file.c_str(), N, K, rel, int(batch_same), diff_calls, g_rel, g_nondet, g_ms, ok ? "OK" : "FAIL");
                 const double wmb = double(N) * K / 32 * 18 / 1e6;
-                std::printf("FLEXT %-24s gemv %.3f ms (%.1f GB/s), 9 in one batch %.3f ms | gemm device 16 rows %.3f ms, 160 rows %.3f ms -> %.3f ms/run (%.1f GB/s)\n",
-                            c.file.c_str(), gv_ms, wmb / gv_ms, gv9_ms, g1_ms, g10_ms, (g10_ms - g1_ms) / 9,
+                std::printf("FLEXT %-24s gemv %.3f ms (%.1f GB/s), 9 in one batch %.3f ms, 11 with own x %.3f ms (%d differ) | gemm device 16 rows %.3f ms, 160 rows %.3f ms -> %.3f ms/run (%.1f GB/s)\n",
+                            c.file.c_str(), gv_ms, wmb / gv_ms, gv9_ms, gv11_ms, seg_bad, g1_ms, g10_ms, (g10_ms - g1_ms) / 9,
                             wmb / std::max((g10_ms - g1_ms) / 9, 1e-6));
                 free_npy(a);
             }

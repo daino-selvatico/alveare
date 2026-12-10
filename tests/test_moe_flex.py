@@ -56,6 +56,11 @@ def test_moe_build_shares_one_context_and_reuses(bk, monkeypatch, tmp_path):
     assert {e["xclbin"] for e in gemm} == {"gemm_flex_m16_b16_kt704_q18.xclbin"}
     assert all(e["flex"] and e["qblk"] == 18 and e["k_tile"] == 704 and e["wlayout"] == "unit" for e in m)
     assert all(e["B"] == 16 and e["layout"] == "v2" for e in gemm)
+    # decode: 2..FLEX_SEGS experts per launch for the routed experts' two shapes
+    segs = [e for e in m if e["kind"] == "gemv_segs"]
+    assert {(e["N"], e["K"]) for e in segs} == {(1536, 2816), (3072, 704)}
+    assert sorted({e["B"] for e in segs}) == list(range(2, bk.FLEX_SEGS + 1))
+    assert {e["xclbin"] for e in segs} == {"gemv_flex_m16_kt704_q18.xclbin"}
     assert not list(out.glob("gemvflex_*.xclbin")) and not list(out.glob("gemmflex_*.xclbin"))
     bk.compiled.clear()
     _run(bk, monkeypatch, "--weights-dir", str(w), "--out", str(out))
