@@ -61,7 +61,12 @@ def test_moe_build_shares_one_context_and_reuses(bk, monkeypatch, tmp_path):
     assert {(e["N"], e["K"]) for e in segs} == {(1536, 2816), (3072, 704)}
     assert sorted({e["B"] for e in segs}) == list(range(2, bk.FLEX_SEGS + 1))
     assert {e["xclbin"] for e in segs} == {"gemv_flex_m16_kt704_q18.xclbin"}
+    # prefill with many rows: weight-stationary gemm, same shapes, one more context
+    ws = [e for e in m if e["kind"] == "gemm_ws"]
+    assert {(e["N"], e["K"]) for e in ws} == {(e["N"], e["K"]) for e in gemm}
+    assert {e["xclbin"] for e in ws} == {"gemm_ws_m16_r64_q18.xclbin"}
     assert not list(out.glob("gemvflex_*.xclbin")) and not list(out.glob("gemmflex_*.xclbin"))
+    assert not list(out.glob("gemmws_*.xclbin"))
     bk.compiled.clear()
     _run(bk, monkeypatch, "--weights-dir", str(w), "--out", str(out))
     assert bk.compiled == []
