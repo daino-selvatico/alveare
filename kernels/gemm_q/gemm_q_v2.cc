@@ -40,18 +40,27 @@ alignas(64) static bfloat16 wa[NKI * R * S];
 
 extern "C" {
 
-void gemm_q(const uint8_t *restrict w, const bfloat16 *restrict x, float *restrict y) {
+// W_ROW_BLOCKS: Q4 blocks per weight row in the w buffer (default: one call's
+// DIM_K). Larger when a call covers only part of each row (flex x-split: w holds
+// k_tile columns and each call takes DIM_K of them, from block kofs).
+#ifndef W_ROW_BLOCKS
+#define W_ROW_BLOCKS (DIM_K / 32)
+#endif
+
+static inline void gemm_q_impl(const uint8_t *restrict w, const bfloat16 *restrict x, float *restrict y,
+                               int kofs) {
   using MMUL = aie::mmul<R, S, T, bfloat16, bfloat16, accfloat>;
   constexpr int NB = DIM_K / 32;  // Q4 blocks per row per call
 
   for (int mi = 0; mi < DIM_M / R; ++mi) {
     // Dequantize 8 rows into wa: one flat loop over the R*NB blocks so the
     // compiler can software-pipeline it (an 8-iteration inner loop is too short).
-    const uint8_t *tile = &w[mi * R * NB * QBLK];
+    // No i / NB, i % NB per block: NB is 22 for k_tile 704 and the core has no
+    // divider (a software division per block). Row and block advance by counters.
+    const uint8_t *blk = &w[(mi * R * W_ROW_BLOCKS + kofs) * QBLK];
+    int r = 0, b = 0;
     for (int i = 0; i < R * NB; ++i)
       chess_prepare_for_pipelining chess_loop_range(R * NB, R * NB) {
-        const int r = i / NB, b = i % NB;
-        const uint8_t *blk = tile + i * QBLK;   // rows are contiguous: i == r*NB + b
         // Same dequant as gemv_q_v4.cc: one unaligned 32-byte load covers the
         // nibbles and the bf16 scale (a separate scalar load is miscompiled).
         aie::vector<int8_t, 32> raw = aie::load_unaligned_v<32>((const int8_t *)blk);
@@ -65,6 +74,8 @@ void gemm_q(const uint8_t *restrict w, const bfloat16 *restrict x, float *restri
         aie::store_v(dst + 1 * R * S, wd.extract<8>(1));
         aie::store_v(dst + 2 * R * S, wd.extract<8>(2));
         aie::store_v(dst + 3 * R * S, wd.extract<8>(3));
+        blk += QBLK;
+        if (++b == NB) { b = 0; ++r; blk += (W_ROW_BLOCKS - NB) * QBLK; }
       }
 
     float *yt = &y[mi * NBB * R * T];
@@ -91,6 +102,15 @@ void gemm_q(const uint8_t *restrict w, const bfloat16 *restrict x, float *restri
       }
     }
   }
+}
+
+
+void gemm_q(const uint8_t *restrict w, const bfloat16 *restrict x, float *restrict y) {
+  gemm_q_impl(w, x, y, 0);
+}
+
+void gemm_q_part(const uint8_t *restrict w, const bfloat16 *restrict x, float *restrict y, int32_t kofs) {
+  gemm_q_impl(w, x, y, kofs);
 }
 
 }

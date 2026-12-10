@@ -54,14 +54,27 @@ def gemm_q_npu(
         kt = K // k_tile
         tpc = N // n_cores // m          # m-tiles per core
         w_ty = np.ndarray[(m * ktb,), np.dtype[np.uint8]]
-        x_ty = np.ndarray[(B * k_tile,), np.dtype[bfloat16]]
+        # flex x-split: each k_tile chunk of x arrives as `xsplit` pieces. One
+        # B x k_tile x buffer only fits L1 single-buffered (the next unit's x then
+        # waits for the current compute); two halves fit double-buffered and load
+        # while the core computes. The core takes the same w block half by half
+        # (gemm_q_part, kofs). Measured on the 26B: -20..30% device time.
+        xsplit = int(os.environ.get("ALVEARE_GEMM_FLEX_XSPLIT", "2")) if os.environ.get("ALVEARE_GEMM_FLEX") == "1" else 1
+        k_call = k_tile // xsplit
+        x_ty = np.ndarray[(B * k_call,), np.dtype[bfloat16]]
         y_ty = np.ndarray[(m * B,), np.dtype[np.float32]]
         w_l2_ty = np.ndarray[(n_aie_rows * m * ktb,), np.dtype[np.uint8]]
         y_l2_ty = np.ndarray[(n_aie_rows * m * B,), np.dtype[np.float32]]
-        flags = [f"-DDIM_M={m}", f"-DDIM_K={k_tile}", f"-DDIM_B={B}", f"-DQBLK={qblk}", "-O3"]
-        gemm_k = ExternalFunction("gemm_q", source_file=str(Path(__file__).parent / "gemm_q_v2.cc"),
-                                  arg_types=[w_ty, x_ty, y_ty], compile_flags=flags,
-                                  include_dirs=[cxx_header_path()])
+        flags = [f"-DDIM_M={m}", f"-DDIM_K={k_call}", f"-DW_ROW_BLOCKS={k_tile // 32}", f"-DDIM_B={B}",
+                 f"-DQBLK={qblk}", "-O3"]
+        if xsplit > 1:
+            gemm_k = ExternalFunction("gemm_q_part", source_file=str(Path(__file__).parent / "gemm_q_v2.cc"),
+                                      arg_types=[w_ty, x_ty, y_ty, np.int32], compile_flags=flags,
+                                      include_dirs=[cxx_header_path()])
+        else:
+            gemm_k = ExternalFunction("gemm_q", source_file=str(Path(__file__).parent / "gemm_q_v2.cc"),
+                                      arg_types=[w_ty, x_ty, y_ty], compile_flags=flags,
+                                      include_dirs=[cxx_header_path()])
         zero_k = ExternalFunction("zero_kernel_bf16", source_file=str(Path(__file__).parent / "zero_kernel.cc"),
                                   arg_types=[y_ty], compile_flags=flags,
                                   include_dirs=[cxx_header_path()])
@@ -78,10 +91,16 @@ def gemm_q_npu(
                 ey = of_y.acquire(1)
                 zk(ey)
                 ew = of_w.acquire(1)
-                ex = of_x.acquire(1)
-                gk(ew, ex, ey)
+                if xsplit > 1:
+                    for h in range(xsplit):
+                        ex = of_x.acquire(1)
+                        gk(ew, ex, ey, h * (k_call // 32))
+                        of_x.release(1)
+                else:
+                    ex = of_x.acquire(1)
+                    gk(ew, ex, ey)
+                    of_x.release(1)
                 of_w.release(1)
-                of_x.release(1)
                 of_y.release(1)
         else:
           def core32(of_w, of_x, of_y, zk, gk):
@@ -98,7 +117,7 @@ def gemm_q_npu(
 
         # flex runs k_tile 704 (it must divide the flex weights' padded K): two x
         # buffers of B*704 bf16 would not fit L1 next to the weights, so one.
-        x_depth = 1 if os.environ.get("ALVEARE_GEMM_FLEX") == "1" and B * k_tile * 2 > 16384 else 2
+        x_depth = 1 if os.environ.get("ALVEARE_GEMM_FLEX") == "1" and B * k_call * 2 > 16384 else 2
         of_x = ObjectFifo(x_ty, name="of_x", depth=x_depth)
         W_l2l1 = [[None] * n_aie_cols for _ in range(n_aie_rows)]
         Y_l1l2 = [[None] * n_aie_cols for _ in range(n_aie_rows)]

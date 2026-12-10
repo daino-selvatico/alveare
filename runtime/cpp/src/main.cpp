@@ -181,11 +181,14 @@ int main(int argc, char** argv) {
                     g_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 50;
                     // Per-run cost: one 16-row run vs ten (slope = device time per run).
                     std::vector<bf16> XB(size_t(160) * K, bf16(0.01f)), YB(size_t(160) * N);
+                    // Device time only (launch to wait, as ALVEARE_MOE_PROF counts it).
                     auto timed = [&](int rows) {
+                        double p, d, o;
                         dev->run_gemm_jobs(N, K, {{h, XB.data(), rows, YB.data()}});
-                        auto a = std::chrono::steady_clock::now();
+                        npu_gemm_prof_take(p, d, o);
                         for (int it = 0; it < 20; ++it) dev->run_gemm_jobs(N, K, {{h, XB.data(), rows, YB.data()}});
-                        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count() / 20;
+                        npu_gemm_prof_take(p, d, o);
+                        return d / 20;
                     };
                     g1_ms = timed(16); g10_ms = timed(160);
                 }
@@ -194,7 +197,7 @@ int main(int argc, char** argv) {
                 std::printf("FLEX %-24s (%5d x %5d) rel_err=%.5f batch_same=%d nondet=%d/100 | gemm37 rel=%.5f nondet=%d/50 %.2f ms %s\n",
                             c.file.c_str(), N, K, rel, int(batch_same), diff_calls, g_rel, g_nondet, g_ms, ok ? "OK" : "FAIL");
                 const double wmb = double(N) * K / 32 * 18 / 1e6;
-                std::printf("FLEXT %-24s gemv %.3f ms (%.1f GB/s), 9 in one batch %.3f ms | gemm 16 rows %.3f ms, 160 rows %.3f ms -> %.3f ms/run (%.1f GB/s)\n",
+                std::printf("FLEXT %-24s gemv %.3f ms (%.1f GB/s), 9 in one batch %.3f ms | gemm device 16 rows %.3f ms, 160 rows %.3f ms -> %.3f ms/run (%.1f GB/s)\n",
                             c.file.c_str(), gv_ms, wmb / gv_ms, gv9_ms, g1_ms, g10_ms, (g10_ms - g1_ms) / 9,
                             wmb / std::max((g10_ms - g1_ms) / 9, 1e-6));
                 free_npy(a);
