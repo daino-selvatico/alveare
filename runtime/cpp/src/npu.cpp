@@ -119,6 +119,7 @@ struct ResidentWeight {
     bool flex = false;
     int Np = 0;
     int Kp = 0;
+    std::string wlayout;   // flex: "unit" or "" (row-major), as the kernel's manifest entry
 };
 
 } // namespace
@@ -308,6 +309,7 @@ NpuRegistry::NpuRegistry(const std::string& manifest_path, unsigned device_index
         s.qblk = e.value("qblk", 20);
         s.layout = e.value("layout", std::string{});
         s.flex = e.value("flex", false);
+        s.wlayout = e.value("wlayout", std::string{});
         s.xclbin = e.value("xclbin", std::string{});
         s.insts = e.value("insts", std::string{});
         impl_->specs.push_back(std::move(s));
@@ -371,9 +373,23 @@ WeightHandle NpuRegistry::create_gemv_weight(int N, int K, const void* packed,
         auto* dst = rw.bo.map<uint8_t*>();
         std::memset(dst, 0, dev_bytes);
         const auto* src = static_cast<const uint8_t*>(packed);
-        for (size_t r = 0; r < size_t(N); ++r)
-            for (size_t b = 0; b < kb; ++b)
-                std::memcpy(dst + (r * kbp + b) * 18, src + (r * kb + b) * src_blk, 18);
+        rw.wlayout = fs->wlayout;
+        if (fs->wlayout == "unit") {
+            // Unit layout: block (4m rows, k_tile) of every (m-tile group, k-chunk)
+            // contiguous, in the order the kernel streams them (one linear DMA
+            // burst per block instead of 4m strided row pieces).
+            const size_t U = size_t(4 * fs->m), kbc = size_t(fs->k_tile / 32), kt = kbp / kbc;
+            const size_t ub = U * kbc * 18;
+            for (size_t r = 0; r < size_t(N); ++r)
+                for (size_t b = 0; b < kb; ++b) {
+                    const size_t off = ((r / U) * kt + b / kbc) * ub + (r % U) * kbc * 18 + (b % kbc) * 18;
+                    std::memcpy(dst + off, src + (r * kb + b) * src_blk, 18);
+                }
+        } else {
+            for (size_t r = 0; r < size_t(N); ++r)
+                for (size_t b = 0; b < kb; ++b)
+                    std::memcpy(dst + (r * kbp + b) * 18, src + (r * kb + b) * src_blk, 18);
+        }
         rw.bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
         impl_->weights.push_back(std::move(rw));
         return static_cast<WeightHandle>(impl_->weights.size() - 1);
@@ -544,7 +560,7 @@ void NpuRegistry::run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) 
     const KernelSpec* g = nullptr;
     if (r0.flex)
         for (const auto& s : impl_->specs)
-            if (s.kind == "gemm" && s.flex && s.N == r0.Np && s.K == r0.Kp) { g = &s; break; }
+            if (s.kind == "gemm" && s.flex && s.N == r0.Np && s.K == r0.Kp && s.wlayout == r0.wlayout) { g = &s; break; }
     static const bool off = std::getenv("ALVEARE_NO_GEMM_FLEX") != nullptr;
     if (!g || off) { ComputeDevice::run_gemm_jobs(N, K, jobs); return; }
     prof::ScopedTimer _prof_timer(nullptr);

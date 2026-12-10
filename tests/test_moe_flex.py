@@ -54,7 +54,7 @@ def test_moe_build_shares_one_context_and_reuses(bk, monkeypatch, tmp_path):
     assert {(e["N"], e["K"]) for e in gemm} == {s for s in shapes if s[0] != 16384}
     assert {e["xclbin"] for e in gemv} == {"gemv_flex_m16_kt704_q18.xclbin"}
     assert {e["xclbin"] for e in gemm} == {"gemm_flex_m16_b16_kt704_q18.xclbin"}
-    assert all(e["flex"] and e["qblk"] == 18 and e["k_tile"] == 704 for e in m)
+    assert all(e["flex"] and e["qblk"] == 18 and e["k_tile"] == 704 and e["wlayout"] == "unit" for e in m)
     assert all(e["B"] == 16 and e["layout"] == "v2" for e in gemm)
     assert not list(out.glob("gemvflex_*.xclbin")) and not list(out.glob("gemmflex_*.xclbin"))
     bk.compiled.clear()

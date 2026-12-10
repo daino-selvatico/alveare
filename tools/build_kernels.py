@@ -381,7 +381,7 @@ def compile_gemv_flex(N: int, K: int, out: Path, build: bool) -> dict:
     xclbin = out / f"{name}.xclbin"
     insts = out / f"{name}.insts"
     entry = {"kind": "gemv", "N": N, "K": K, "m": FLEX_M, "k_tile": FLEX_K_TILE,
-             "n_cores": 32, "core": "v4", "qblk": 18, "flex": True,
+             "n_cores": 32, "core": "v4", "qblk": 18, "flex": True, "wlayout": "unit",
              "xclbin": xclbin.name, "insts": insts.name}
     os.environ.update(ALVEARE_GEMV_FLEX="1", ALVEARE_GEMV_RUNTIME_N="1", ALVEARE_GEMV_QBLK="18")
     try:
@@ -409,7 +409,7 @@ def compile_gemm_flex(N: int, K: int, out: Path, build: bool) -> dict:
     insts = out / f"{name}.insts"
     canon_name = f"gemm_flex_m{FLEX_M}_b{FLEX_GEMM_B}_kt{FLEX_K_TILE}_q18.xclbin"
     entry = {"kind": "gemm", "B": FLEX_GEMM_B, "N": N, "K": K, "m": FLEX_M, "k_tile": FLEX_K_TILE,
-             "n_cores": 32, "qblk": 18, "layout": "v2", "flex": True,
+             "n_cores": 32, "qblk": 18, "layout": "v2", "flex": True, "wlayout": "unit",
              "xclbin": xclbin.name, "insts": insts.name}
     env = dict(ALVEARE_GEMM_FLEX="1", ALVEARE_GEMM_V2="1", ALVEARE_GEMM_QBLK="18")
     os.environ.update(env)

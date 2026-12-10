@@ -208,10 +208,14 @@ def gemv_q_npu(
                 tg = rt.task_group()
                 rt.fill(of_x.prod(), x_in, x_tap, task_group=tg)
                 for col in range(n_aie_cols):
+                    # weights stored unit-contiguous on the host ("unit" layout,
+                    # runtime/cpp/src/npu.cpp): every (m-tile, k-chunk) block is
+                    # one linear 4m*ktb burst instead of 4m strided rows.
+                    ub = n_aie_rows * m * ktb
                     w_tap = TensorAccessPattern(
-                        (N, KB), col * tpc * n_aie_rows * m * KB,
+                        (N, KB), col * tpc * kt * ub,
                         [tpc, kt, n_aie_rows * m, ktb],
-                        [n_aie_rows * m * KB, ktb, KB, 1])
+                        [kt * ub, ub, ktb, 1])
                     rt.fill(W_l3l2[col].prod(), w_in, w_tap, task_group=tg)
                     y_tap = TensorAccessPattern(
                         (1, kt * N), col * tpc * n_aie_rows * m,
