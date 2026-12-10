@@ -513,6 +513,17 @@ def build_moe(cfg: dict, args) -> None:
         build = args.force or not insts.exists() or not canon.exists()
         print(f"{'Compiling' if build else 'Reusing'} flex gemm {N}x{K} ...")
         entries.append(compile_gemm_flex(N, K, args.out, build))
+    for N, K in shapes:
+        if N == flex_pad(FLEX_LM_HEAD_N, K)[0]:
+            continue
+        # Weight-stationary gemm (64 rows per launch, K summed on the cores): the
+        # prefill uses it when a call has enough rows; the flex gemm stays as the
+        # fallback. 1423-token prefill: 40 -> 28 s.
+        insts = args.out / f"gemmws_{N}x{K}_r{GEMM_WS_NRB}.insts"
+        canon = args.out / f"gemm_ws_m{FLEX_M}_r{16 * GEMM_WS_NRB}_q18.xclbin"
+        build = args.force or not insts.exists() or not canon.exists()
+        print(f"{'Compiling' if build else 'Reusing'} weight-stationary gemm {N}x{K} ...")
+        entries.append(compile_gemm_ws(N, K, args.out, build))
     for N, K in moe_expert_shapes(cfg):
         for segs in range(2, FLEX_SEGS + 1):
             insts = args.out / f"gemvflexs{segs}_{N}x{K}.insts"
@@ -523,7 +534,7 @@ def build_moe(cfg: dict, args) -> None:
     manifest = {"model_type": cfg.get("model_type"), "num_hidden_layers": cfg["num_hidden_layers"],
                 "kernel_name": "MLIR_AIE", "opcode": 3, "kernels": entries}
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    print(f"\nWrote {args.out / 'manifest.json'} with {len(entries)} flex kernels (gemv, gemv_segs, gemm).")
+    print(f"\nWrote {args.out / 'manifest.json'} with {len(entries)} flex kernels (gemv, gemv_segs, gemm, gemm_ws).")
 
 
 # Whisper output projection: the vocabulary runs as WHISPER_VOCAB_TILES equal row
