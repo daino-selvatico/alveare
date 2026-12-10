@@ -650,13 +650,26 @@ void NpuRegistry::run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) 
                 const Run& p = plan[w0 + q];
                 const GemmJob& j = jobs[p.job];
                 xrt::bo& yb = lk.y_bos[slot(k, q)];
-                collect_output(yb, out_bytes, 4, "gemm flex");
                 const float* yp = yb.map<const float*>();
                 const size_t cs = size_t(Np) * B;
-                std::memcpy(acc.data(), yp, cs * sizeof(float));
-                for (int c = 1; c < kt; ++c) {
-                    const float* yc = yp + size_t(c) * cs;
-                    for (size_t i = 0; i < cs; ++i) acc[i] += yc[i];
+                // One pass: sum the kt partials and look for the guard's sentinel
+                // (a value no kernel writes); only if one is left, take the slow
+                // path (re-sync until the data is there) and sum again.
+                auto sum_partials = [&] {
+                    const uint32_t* yu = reinterpret_cast<const uint32_t*>(yp);
+                    uint32_t miss = 0;
+                    for (size_t i = 0; i < cs; ++i) { acc[i] = yp[i]; miss |= (yu[i] == ~0u); }
+                    for (int c = 1; c < kt; ++c) {
+                        const float* yc = yp + size_t(c) * cs;
+                        const uint32_t* yuc = yu + size_t(c) * cs;
+                        for (size_t i = 0; i < cs; ++i) { acc[i] += yc[i]; miss |= (yuc[i] == ~0u); }
+                    }
+                    return miss != 0;
+                };
+                yb.sync(XCL_BO_SYNC_BO_FROM_DEVICE, out_bytes, 0);
+                if (sum_partials() && output_guard_on()) {
+                    collect_output(yb, out_bytes, 4, "gemm flex");
+                    sum_partials();
                 }
                 uint16_t* dst = static_cast<uint16_t*>(j.y);
                 size_t idx = 0;
