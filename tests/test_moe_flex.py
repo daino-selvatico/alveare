@@ -33,7 +33,7 @@ def test_moe_shapes_cover_every_26b_gemv(bk):
     shapes = set(bk.moe_flex_shapes(CFG_26B))
     for need in [(4096, 2816), (8192, 2816), (2048, 2816), (1024, 2816), (3072, 4224),
                  (3072, 8448), (2560, 2816), (3072, 2112), (1536, 2816), (3072, 704),
-                 (16384, 2816)]:
+                 (16384, 2816), (9216, 2816)]:
         assert need in shapes
     for N, K in shapes:
         assert N % (32 * bk.FLEX_M) == 0 and K % bk.FLEX_K_TILE == 0
