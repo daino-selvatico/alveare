@@ -46,6 +46,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT))
 from kernels.gemv_q.gemv_q import gemv_q_npu
 from kernels.gemm_q.gemm_q import gemm_q_npu
+from kernels.gemm_q.gemm_ws import gemm_ws_npu
 
 from kernels.ffn_fused.ffn_fused import ffn_fused_npu
 import kernel_format  # tools/, the script's own directory (no NPU imports)
@@ -327,9 +328,13 @@ def _share_gemv_context(entry: dict, xclbin: Path, out: Path, canon_name: str) -
     reg_path = out / "gemv_ctx.json"
     reg = json.loads(reg_path.read_text()) if reg_path.exists() else {}
     sig = _device_config_signature(xclbin)
-    if sig is None:
-        return
     canon = out / canon_name
+    if sig is None:
+        # Reused insts (nothing compiled now): they were verified against the
+        # shared xclbin when they were built.
+        if not xclbin.exists() and canon.exists() and canon_name in reg:
+            entry["xclbin"] = canon_name
+        return
     if canon_name not in reg or not canon.exists():
         shutil.copy(xclbin, canon)
         reg[canon_name] = sig
@@ -465,6 +470,31 @@ def compile_gemm_flex(N: int, K: int, out: Path, build: bool) -> dict:
     return entry
 
 
+GEMM_WS_NRB = 4    # 16-row blocks per weight-stationary launch (64 rows; 8 overflows L1)
+
+
+def compile_gemm_ws(N: int, K: int, out: Path, build: bool) -> dict:
+    """Weight-stationary gemm for many rows (kernels/gemm_q/gemm_ws.py) on the flex
+    weights: each core dequantizes its weight tile once per 64 rows and sums K
+    itself. kt comes at runtime, so every shape shares one xclbin."""
+    name = f"gemmws_{N}x{K}_r{GEMM_WS_NRB}"
+    xclbin = out / f"{name}.xclbin"
+    insts = out / f"{name}.insts"
+    canon_name = f"gemm_ws_m{FLEX_M}_r{16 * GEMM_WS_NRB}_q18.xclbin"
+    entry = {"kind": "gemm_ws", "B": 16 * GEMM_WS_NRB, "N": N, "K": K, "m": FLEX_M, "k_tile": FLEX_K_TILE,
+             "n_cores": 32, "qblk": 18, "flex": True, "wlayout": "unit",
+             "xclbin": xclbin.name, "insts": insts.name}
+    if build:
+        _fresh_prj(xclbin)
+        gemm_ws_npu.specialize(N=N, K=K, m=FLEX_M, k_tile=FLEX_K_TILE, nrb=GEMM_WS_NRB).compile(
+            xclbin_path=str(xclbin), inst_path=str(insts))
+    _share_gemv_context(entry, xclbin, out, canon_name)
+    if entry["xclbin"] == xclbin.name:
+        raise SystemExit(f"{name}: device config differs from the shared gemm_ws xclbin")
+    xclbin.unlink(missing_ok=True)
+    return entry
+
+
 def build_moe(cfg: dict, args) -> None:
     shapes = moe_flex_shapes(cfg)
     print(f"MoE model: {len(shapes)} flex gemv shapes (m={FLEX_M}, k_tile={FLEX_K_TILE}), one context")
@@ -528,6 +558,12 @@ def build_whisper_flex(spec: str, out: Path, force: bool) -> None:
         build = force or not insts.exists() or not canon.exists()
         print(f"{'Compiling' if build else 'Reusing'} flex gemm {N}x{K} ...")
         entries.append(compile_gemm_flex(N, K, out, build))
+    for N, K in gemm:
+        insts = out / f"gemmws_{N}x{K}_r{GEMM_WS_NRB}.insts"
+        canon = out / f"gemm_ws_m{FLEX_M}_r{16 * GEMM_WS_NRB}_q18.xclbin"
+        build = force or not insts.exists() or not canon.exists()
+        print(f"{'Compiling' if build else 'Reusing'} weight-stationary gemm {N}x{K} ...")
+        entries.append(compile_gemm_ws(N, K, out, build))
     manifest = {"model_type": "whisper", "kernel_name": "MLIR_AIE", "opcode": 3,
                 "vocab_tiles": WHISPER_VOCAB_TILES, "kernels": entries}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))

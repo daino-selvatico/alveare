@@ -138,6 +138,9 @@ public:
     // summed on the host. xs is one shared x or one x per weight.
     // Pooled flex weights: up to "gemv_segs" B weights per launch. False when the
     // call cannot be covered exactly (then run_gemv_flex launches one per weight).
+    // Many-row gemm ("gemm_ws" kernels: one launch = B rows, K summed on the NPU,
+    // bf16 out). False when no such kernel covers the call.
+    bool run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs);
     bool run_gemv_segs(int N, int K, const std::vector<WeightHandle>& ws,
                        const std::vector<const void*>& xs, void* y_concat);
     void run_gemv_flex(int N, int K, const std::vector<WeightHandle>& ws,

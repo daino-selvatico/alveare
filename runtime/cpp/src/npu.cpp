@@ -6,6 +6,7 @@
 #include <iostream>
 #include <string>
 #include <cstring>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -736,16 +737,220 @@ static int gemm_host_threads() {
     return n;
 }
 
+static inline uint16_t f32_to_bf16(float f) {
+    uint32_t u; std::memcpy(&u, &f, 4);
+    u += 0x7FFFu + ((u >> 16) & 1u);   // round to nearest even (no NaN inputs here)
+    return uint16_t(u >> 16);
+}
+static inline float bf16_to_f32(uint16_t h) {
+    const uint32_t u = uint32_t(h) << 16; float f; std::memcpy(&f, &u, 4); return f;
+}
+
+bool NpuRegistry::run_gemm_ws(int N, int K, const std::vector<GemmJob>& jobs) {
+    static const bool off = std::getenv("ALVEARE_NO_GEMM_WS") != nullptr;
+    static const int min_rows = [] { const char* e = std::getenv("ALVEARE_GEMM_WS_MIN_ROWS"); return e ? std::atoi(e) : 48; }();
+    if (off) return false;
+    const ResidentWeight& r0 = impl_->weights[jobs[0].w];
+    const KernelSpec* g = nullptr;
+    for (const auto& s : impl_->specs)
+        if (s.kind == "gemm_ws" && s.N == r0.Np && s.K == r0.Kp && s.wlayout == r0.wlayout) { g = &s; break; }
+    if (!g) return false;
+    long total = 0;
+    for (const GemmJob& j : jobs) total += j.rows;
+    if (total < min_rows) return false;
+    for (const GemmJob& j : jobs) {
+        const ResidentWeight& rw = impl_->weights[j.w];
+        if (!rw.flex || rw.N != N || rw.K != K || rw.Np != r0.Np || rw.Kp != r0.Kp || rw.qblk != g->qblk)
+            throw std::runtime_error("npu: gemm_ws weight/shape mismatch");
+    }
+    prof::ScopedTimer _prof_timer(nullptr);
+    const int Np = r0.Np, Kp = r0.Kp, R = g->B, m = g->m, kt = Kp / g->k_tile;
+    const int xsplit = 2, k_call = g->k_tile / xsplit, nrb = R / 16;
+    const int tpc = Np / (32 * m);
+    LoadedKernel& lk = impl_->ensure_loaded("gemm_ws", Np, Kp, R);
+    const size_t in_bytes = size_t(R) * Kp * 2, out_bytes = size_t(R) * Np * 2;
+    struct Run { size_t job; int row0, nrows; };
+    std::vector<Run> plan;
+    for (size_t i = 0; i < jobs.size(); ++i)
+        for (int r = 0; r < jobs[i].rows; r += R) plan.push_back({i, r, std::min(R, jobs[i].rows - r)});
+    const size_t wave = 16;
+    const size_t nbuf = std::min(plan.size(), 2 * wave);
+    while (lk.x_bos.size() < nbuf)
+        lk.x_bos.emplace_back(impl_->device, in_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(4));
+    while (lk.y_bos.size() < nbuf)
+        lk.y_bos.emplace_back(impl_->device, out_bytes, XRT_BO_FLAGS_HOST_ONLY, lk.kernel.group_id(5));
+    const int hthreads = gemm_host_threads();
+    using msd = std::chrono::duration<double, std::milli>;
+    const size_t nwaves = (plan.size() + wave - 1) / wave;
+    auto wave_n = [&](size_t k) { return std::min(wave, plan.size() - k * wave); };
+    auto slot = [&](size_t k, size_t q) { return (k % 2) * wave + q; };
+    // x: [kt][xsplit][nrb][k_call/8][2][8 k][8 b], rows past the job's end are 0.
+    auto prep = [&](size_t k) {
+        auto t0 = std::chrono::steady_clock::now();
+        const size_t w0 = k * wave, nw = wave_n(k);
+        for (size_t q = 0; q < nw; ++q) {
+            const Run& p = plan[w0 + q];
+            const GemmJob& j = jobs[p.job];
+            uint16_t* xd = lk.x_bos[slot(k, q)].map<uint16_t*>();
+            const uint16_t* xs = static_cast<const uint16_t*>(j.x) + size_t(p.row0) * K;
+            const float* xf = static_cast<const float*>(j.x) + size_t(p.row0) * K;
+            const bool f32 = j.f32;
+            const int nkk = k_call / 8;
+            // One 8 x 8 (8 rows, 8 k) block at a time: 8 short contiguous reads,
+            // one contiguous 64-element write.
+            #pragma omp parallel for num_threads(hthreads) schedule(static)
+            for (int part = 0; part < kt * xsplit * nrb; ++part) {
+                const int rb = part % nrb, ch = part / nrb;          // ch = c * xsplit + h
+                const int k0 = ch * k_call;
+                uint16_t* d = xd + size_t(part) * 16 * k_call;
+                for (int bb = 0; bb < 2; ++bb) {
+                    const uint16_t* src[8];
+                    const float* srcf[8];
+                    for (int bl = 0; bl < 8; ++bl) {
+                        const int row = rb * 16 + bb * 8 + bl;
+                        src[bl] = row < p.nrows ? xs + size_t(row) * K : nullptr;
+                        srcf[bl] = row < p.nrows ? xf + size_t(row) * K : nullptr;
+                    }
+                    for (int kk = 0; kk < nkk; ++kk) {
+                        uint16_t* blk = d + kk * 128 + bb * 64;   // [8 k][8 b]
+                        const int kb = k0 + kk * 8;
+                        if (kb + 8 <= K) {
+                            for (int bl = 0; bl < 8; ++bl) {
+                                if (!src[bl]) { for (int kl = 0; kl < 8; ++kl) blk[kl * 8 + bl] = 0; continue; }
+                                if (f32) {
+                                    const float* sp = srcf[bl] + kb;
+                                    for (int kl = 0; kl < 8; ++kl) blk[kl * 8 + bl] = f32_to_bf16(sp[kl]);
+                                } else {
+                                    const uint16_t* sp = src[bl] + kb;
+                                    for (int kl = 0; kl < 8; ++kl) blk[kl * 8 + bl] = sp[kl];
+                                }
+                            }
+                        } else {
+                            for (int bl = 0; bl < 8; ++bl)
+                                for (int kl = 0; kl < 8; ++kl)
+                                    blk[kl * 8 + bl] = !(src[bl] && kb + kl < K) ? uint16_t(0)
+                                                     : f32 ? f32_to_bf16(srcf[bl][kb + kl]) : src[bl][kb + kl];
+                        }
+                    }
+                }
+            }
+            lk.x_bos[slot(k, q)].sync(XCL_BO_SYNC_BO_TO_DEVICE, in_bytes, 0);
+            arm_output(lk.y_bos[slot(k, q)], out_bytes);
+        }
+        g_gp_prep += msd(std::chrono::steady_clock::now() - t0).count();
+    };
+    auto launch = [&](size_t k) {
+        const size_t w0 = k * wave, nw = wave_n(k);
+        std::vector<xrt::run> runs;
+        for (size_t q = 0; q < nw; ++q)
+            runs.push_back(lk.kernel(impl_->opcode, lk.instr, lk.ninstr, impl_->weights[jobs[plan[w0 + q].job].w].bo,
+                                     lk.x_bos[slot(k, q)], lk.y_bos[slot(k, q)]));
+        return runs;
+    };
+    auto wait_all = [&](std::vector<xrt::run>& runs) {
+        auto t0 = std::chrono::steady_clock::now();
+        for (auto& r : runs) r.wait();
+        g_gp_dev += msd(std::chrono::steady_clock::now() - t0).count();
+    };
+    // y: [col][tile][nrb][4 cores][m/8][2][8 n][8 b] bf16 -> the job's rows.
+    auto post = [&](size_t k) {
+        auto t0 = std::chrono::steady_clock::now();
+        const size_t w0 = k * wave, nw = wave_n(k);
+        for (size_t q = 0; q < nw; ++q) {
+            const Run& p = plan[w0 + q];
+            const GemmJob& j = jobs[p.job];
+            xrt::bo& yb = lk.y_bos[slot(k, q)];
+            collect_output(yb, out_bytes, 2, "gemm ws");
+            const uint16_t* yp = yb.map<const uint16_t*>();
+            uint16_t* dst = static_cast<uint16_t*>(j.y) + size_t(p.row0) * N;
+            float* dstf = static_cast<float*>(j.y) + size_t(p.row0) * N;
+            const bool f32 = j.f32;
+            const float* bias = j.bias;
+            const int ntile = 8 * tpc;   // (col, tile) pairs: 4m rows of N each
+            #pragma omp parallel for num_threads(hthreads) schedule(static)
+            for (int ct = 0; ct < ntile; ++ct) {
+                for (int rb = 0; rb < nrb; ++rb) {
+                    const uint16_t* yt = yp + (size_t(ct) * nrb + rb) * 4 * m * 16;
+                    for (int r = 0; r < 4; ++r)
+                        for (int mi = 0; mi < m / 8; ++mi)
+                            for (int bb = 0; bb < 2; ++bb) {
+                                const uint16_t* t8 = yt + ((r * (m / 8) + mi) * 2 + bb) * 64;   // [8 n][8 b]
+                                const int n0 = (ct * 4 + r) * m + mi * 8;
+                                if (n0 >= N) continue;
+                                const int nn = std::min(8, N - n0);
+                                for (int bl = 0; bl < 8; ++bl) {
+                                    const int row = rb * 16 + bb * 8 + bl;
+                                    if (row >= p.nrows) break;
+                                    if (f32) {
+                                        float* dr = dstf + size_t(row) * N + n0;
+                                        for (int nl = 0; nl < nn; ++nl)
+                                            dr[nl] = bf16_to_f32(t8[nl * 8 + bl]) + (bias ? bias[n0 + nl] : 0.f);
+                                    } else {
+                                        uint16_t* dr = dst + size_t(row) * N + n0;   // 8 contiguous n
+                                        for (int nl = 0; nl < nn; ++nl) dr[nl] = t8[nl * 8 + bl];
+                                    }
+                                }
+                            }
+                }
+            }
+        }
+        g_gp_post += msd(std::chrono::steady_clock::now() - t0).count();
+    };
+    prep(0);
+    if (static const int bench = [] { const char* e = std::getenv("ALVEARE_GEMM_WS_BENCH"); return e ? std::atoi(e) : 0; }(); bench > 0) {
+        // Device-only time: the first wave's launches again on the same buffers.
+        auto t0 = std::chrono::steady_clock::now();
+        for (int it = 0; it < bench; ++it) { auto rr = launch(0); for (auto& r : rr) r.wait(); }
+        const double ms = msd(std::chrono::steady_clock::now() - t0).count() / bench / wave_n(0);
+        std::fprintf(stderr, "[gemm_ws] %dx%d: %.3f ms per %d-row launch (device), %.0f GMAC/s\n",
+                     Np, Kp, ms, R, double(R) * Np * Kp / ms / 1e6);
+    }
+    std::vector<xrt::run> cur = launch(0);
+    for (size_t k = 0; k < nwaves; ++k) {
+        if (k + 1 < nwaves) prep(k + 1);
+        wait_all(cur);
+        std::vector<xrt::run> next;
+        if (k + 1 < nwaves) next = launch(k + 1);
+        post(k);
+        cur = std::move(next);
+    }
+    return true;
+}
+
 void NpuRegistry::run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) {
     if (jobs.empty()) return;
     for (const GemmJob& j : jobs)
         if (j.w >= impl_->weights.size()) throw std::runtime_error("npu: invalid weight handle");
+    if (std::any_of(jobs.begin(), jobs.end(), [](const GemmJob& g) { return g.f32; })) {
+        if (impl_->weights[jobs[0].w].flex && run_gemm_ws(N, K, jobs)) return;
+        // Other kernels take bf16: convert around them.
+        std::vector<std::vector<uint16_t>> xb(jobs.size()), yb(jobs.size());
+        std::vector<GemmJob> bj(jobs);
+        for (size_t q = 0; q < jobs.size(); ++q) {
+            if (!jobs[q].f32) continue;
+            const float* xf = static_cast<const float*>(jobs[q].x);
+            xb[q].resize(size_t(jobs[q].rows) * K);
+            yb[q].resize(size_t(jobs[q].rows) * N);
+            for (size_t e = 0; e < xb[q].size(); ++e) xb[q][e] = f32_to_bf16(xf[e]);
+            bj[q].x = xb[q].data(); bj[q].y = yb[q].data(); bj[q].f32 = false; bj[q].bias = nullptr;
+        }
+        run_gemm_jobs(N, K, bj);
+        for (size_t q = 0; q < jobs.size(); ++q) {
+            if (!jobs[q].f32) continue;
+            float* yf = static_cast<float*>(jobs[q].y);
+            for (int r = 0; r < jobs[q].rows; ++r)
+                for (int n = 0; n < N; ++n)
+                    yf[size_t(r) * N + n] = bf16_to_f32(yb[q][size_t(r) * N + n]) + (jobs[q].bias ? jobs[q].bias[n] : 0.f);
+        }
+        return;
+    }
     const ResidentWeight& r0 = impl_->weights[jobs[0].w];
     const KernelSpec* g = nullptr;
     if (r0.flex)
         for (const auto& s : impl_->specs)
             if (s.kind == "gemm" && s.flex && s.N == r0.Np && s.K == r0.Kp && s.wlayout == r0.wlayout) { g = &s; break; }
     static const bool off = std::getenv("ALVEARE_NO_GEMM_FLEX") != nullptr;
+    if (r0.flex && run_gemm_ws(N, K, jobs)) return;
     if (!g || off) { ComputeDevice::run_gemm_jobs(N, K, jobs); return; }
     prof::ScopedTimer _prof_timer(nullptr);
     const int Np = r0.Np, Kp = r0.Kp, B = g->B;

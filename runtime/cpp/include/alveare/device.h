@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <string>
+#include <stdexcept>
 #include <vector>
 #include <memory>
 #include "alveare/bf16.h"
@@ -43,6 +44,10 @@ struct GemmJob {
     const void* x = nullptr;
     int rows = 0;
     void* y = nullptr;
+    // f32: x and y are fp32 instead of bf16, and y gets `bias` (N floats, may be
+    // null) added; the conversions happen inside the host prep/post.
+    bool f32 = false;
+    const float* bias = nullptr;
 };
 
 // Unified abstract compute device interface.
@@ -88,6 +93,8 @@ public:
     // one job per expert with the tokens routed to it). The default runs a gemv
     // per row; the NPU runs flex gemm kernels when the manifest has them.
     virtual void run_gemm_jobs(int N, int K, const std::vector<GemmJob>& jobs) {
+        for (const GemmJob& j : jobs)
+            if (j.f32) throw std::runtime_error("run_gemm_jobs: fp32 jobs need the NPU path");
         for (const GemmJob& j : jobs)
             for (int r = 0; r < j.rows; ++r)
                 run_gemv(N, K, j.w, static_cast<const uint16_t*>(j.x) + size_t(r) * K,
